@@ -316,7 +316,7 @@ fn resolve(key: &str) -> &str {
 /// literal instead of raising `KeyError`. `{...}` is the only special form —
 /// these strings contain no `{{`/`}}` escapes, so there is nothing to unescape
 /// and inserted values are never rescanned.
-fn format_placeholders(text: &str, args: &[(&str, &str)]) -> String {
+pub fn format_placeholders(text: &str, args: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('{') {

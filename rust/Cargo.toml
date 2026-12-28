@@ -45,7 +45,11 @@ iced = { version = "0.14", default-features = false, features = [
     "thread-pool",
     "x11",
     "wayland",
+    # `Config::theme == System` follows the OS colour scheme; without this the
+    # Linux leg never learns the scheme changed (D1, §4).
+    "linux-theme-detection",
 ] }
+rfd = "0.18"
 
 [profile.release]
 lto = true

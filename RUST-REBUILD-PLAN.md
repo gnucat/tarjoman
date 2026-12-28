@@ -75,7 +75,10 @@ kaman-ai-translator/
 ├── kaman-ai-translator.iss
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
-    ├── docs/iced-spike.png     the spike's window, as rendered on X11
+    ├── scripts/
+    │   └── gen_ui_strings.py    187  generates kaman-app's UI string table
+    ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
+    │                           m3-langbar-{rtl,ltr}.png
     └── crates/
         ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
         │   └── src/
@@ -114,8 +117,11 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3; today: the passed iced spike
-        │   ├── src/main.rs          81 LOC — shaping/bidi window
+        ├── kaman-app/              ← M3, slice 1 done — the shell
+        │   ├── src/main.rs     272  App/Message/update: window chrome,
+        │   │                    theme, RTL, UI i18n, rfd file pick
+        │   ├── src/view.rs     274  the bars + workspace (init_ui port)
+        │   ├── src/strings.rs  790  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
 ```
@@ -327,14 +333,51 @@ What M1 leaves it to consume, so it is written against a known surface:
 toolchain, verified visually on Linux/X11 (`rust/docs/iced-spike.png`). The API
 traps, the bundled-font decision and the release-binary size live in §4 D1.
 `kaman-app` is no longer empty: an 81-LOC window plus two Vazirmatn faces.
+That spike window has since been replaced by the M3 slice-1 shell (§5); the
+findings above are what the shell is built on.
 
-**M3 — `kaman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines → `src/`
-holds only the spike. Slices: shell + theme/RTL + UI i18n → main window (page view,
-navigation, source/translation panels) → single-page + worker → batch dialog +
-batch worker (pause/resume/cancel, per-page save) → settings dialog (4 tabs) +
-provider switching + model discovery → connection test, Anthropic cost dialog,
-quota guard, fallback chain → export UI, reviewed marks → worker lifecycle /
-crash guard / close semantics. **The weakest testability area** (§6).
+**M3 — `kaman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines. **The
+weakest testability area** (§6). Slice order, and where each stands:
+
+| # | Slice | Status |
+|---|---|---|
+| 1 | Shell — window chrome, theme, RTL, UI i18n | ✅ **done** |
+| 2 | Main window — page view, navigation, panels | ⬜ **next** |
+| 3 | Single-page translation + worker | ⬜ |
+| 4 | Batch dialog + batch worker (pause/resume/cancel) | ⬜ |
+| 5 | Settings dialog (4 tabs) + provider switching | ⬜ |
+| 6 | Connection test, cost dialog, quota guard, fallback | ⬜ |
+| 7 | Export UI, reviewed marks | ⬜ |
+| 8 | Worker lifecycle, crash guard, close semantics | ⬜ |
+
+**Slice 1 — done.** `kaman-app` now holds `main.rs` (272), `view.rs` (274) and
+the generated `strings.rs` (790), plus `rust/scripts/gen_ui_strings.py` (187)
+which produces that table from Python's `STRINGS`, minus the tunnel keys (§1.2).
+What is ported: the header / nav / language / review bars and the source–
+translation workspace, in `ModernTranslatorApp.init_ui`'s order, with Python's
+`QFrame#bar` bands reproduced as hairline-divided rows rather than cards;
+`Config::theme` (explicit or `system`, tracked through `iced::system::theme`);
+RTL by mirroring each row by hand, because iced has no layout direction;
+`ui_lang` for fa/en/ar including Python's `S()` fallback and `num()` digit
+localisation; the bundled Vazirmatn face as the single font source; and an
+`rfd` file pick (native dialog on all three platforms) wired to `lbl_file`.
+The double lock of `on_src_changed`/`on_tgt_changed` is ported and tested.
+
+Verified on screen in three configurations (`rust/docs/m3-shell-rtl.png`,
+`m3-shell-ltr.png`, `m3-langbar-rtl.png`, `m3-langbar-ltr.png`): default fa →
+RTL mirrored, Persian-Indic digits, light; `ui_lang=en, theme=dark,
+direction=fa2en` → LTR, ASCII digits, dark, page column left; `ui_lang=ar,
+theme=light, direction=en2ar` → RTL, Arabic-Indic digits, Arabic strings.
+
+**Slice 2 is next**, and it is where the shell stops being a picture: opening
+and parsing a book through the `rfd` pick via `extract::pdf`, the page image
+and text views, page navigation, and the source/translation panels fed by
+`translate_page`. `view.rs` already carries the placeholder columns and the
+disabled buttons that slice fills in.
+
+Two things slice 1 deliberately leaves open, both recorded in §9.3: the
+paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
+has no iced `dropdown` equivalent yet.
 
 **M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
@@ -480,6 +523,26 @@ replaces all — that bug surfaced as `**Chapter One**` → `Chapter One**`.
   the spike shows Persian left-aligned in a light window. M3 must set RTL
   alignment and a theme explicitly; neither is a renderer limitation.
 
+Gaps opened by M3 slice 1 (the shell), recorded rather than hidden:
+
+- **The paper-and-ink palette is only partly ported.** Python's
+  `DARK_STYLESHEET`/`LIGHT_STYLESHEET` define a full palette; the shell lifts
+  the two colours the bars actually need (the hairline `#37362c`/`#c4b998` and
+  the hint grey `#a39e93`/`#57534a`, in `view.rs`) and lets iced's own
+  Light/Dark themes carry the rest. Whether the whole palette is worth porting
+  is a design question for slice 5, not a port defect yet.
+- **`btn_save` is a plain button.** Python's is a `QPushButton` with a
+  three-item `QMenu` (save page / Markdown / HTML). iced's `dropdown` is not a
+  button-with-menu, so the menu waits for slice 7 (export UI).
+- **The settings button is a no-op** until slice 5 owns the dialog; it exists
+  so the header layout is faithful.
+- **The status and progress bars are absent** — they appear with the workers in
+  slice 3, and Python hides them while idle anyway.
+- **`Config::direction` is the only persisted language state**, and the shell
+  writes it on every combo change. That is Python's behaviour, but it means a
+  GUI run mutates the user's `config.json`; see §9.4 lesson 9 for the trap it
+  set.
+
 ### 9.4 Porting-process lessons
 
 Worth keeping, because they recurred:
@@ -523,3 +586,35 @@ Worth keeping, because they recurred:
    `iced::application(...)` plus a builder, and hides system-font discovery —
    each of those cost a compile cycle or a wrong expectation. `grep` the
    registry sources (`~/.cargo/registry/src/…`) instead of guessing.
+9. **A GUI test that saves shares the owner's config with the app.**
+   `test_mode()` guards the real `config.json` with `cfg!(test)`, but that is
+   evaluated *inside `kaman-core`* — and cargo compiles a dependency without
+   `cfg(test)`, so `kaman-app`'s own tests silently wrote over
+   `~/.config/kaman-ai-translator/config.json`. The symptom was a `direction`
+   that changed between runs with no code touching it: the test's last
+   `apply_direction` had rewritten it. Pin the base with
+   `config::set_config_base` in any test that saves.
+10. **Process-global UI state races the parallel test runner.** `strings.rs`
+    holds the UI language in a `static AtomicUsize`, mirroring Python's
+    module global. Two tests that both read it fail *intermittently* — the
+    strings test flips fa→en→ar while the other asserts on a label, and the
+    two halves of one assertion resolve in different locales. The fix was to
+    stop round-tripping through the table at all: the pick list now carries a
+    `LangCode` (which *draws* as the localized name via `Display`) instead of
+    a label that has to be turned back into a code. Prefer carrying the value
+    over re-deriving it from shared state.
+11. **iced 0.14 API traps hit by slice 1**, each of which cost a cycle:
+    `Shaping`/`LineHeight` live at `iced::widget::text::*`; the entry point is
+    `iced::application(boot, update, view)`; there are **no system fonts**
+    (bundle + `.default_font`); `button(content)` takes `impl Into<Element>`,
+    so the label needs `text(...)` inside; there is no `horizontal_space()` —
+    use `iced::widget::space::horizontal()` (and `.width(n)` for a fixed gap);
+    `Container::style` takes a **closure** `Fn(&Theme) -> Style`, so use its
+    `&Theme` parameter rather than capturing app state; a disabled checkbox is
+    `checkbox(..).on_toggle_maybe(None::<fn(bool) -> Message>)`; `tooltip`
+    takes **three** arguments; `rule::horizontal(t)` takes a *thickness* and
+    gets its colour from `.style(|theme| rule::Style { color, .. })`; and
+    `Text` shrink-wraps, so `align_x` only works inside a filled parent.
+    Also: a closure returning borrowed `&str`s fails E0106 — name the function;
+    and `fn f(rtl: bool) -> Element<'_, _>` needs `Element<'static, _>` when it
+    takes no reference.
