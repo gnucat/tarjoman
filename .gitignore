@@ -47,3 +47,6 @@ vendor/
 
 # Rust (Cargo workspace under rust/; the lockfile IS tracked)
 rust/target/
+
+# Inno Setup installer output (tarjoman.iss writes here)
+installer-output/

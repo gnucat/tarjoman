@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- **Rust rebuild (plan: `RUST-REBUILD-PLAN.md`).** The app is being
+  ported from Python/PyQt6 to Rust/iced under `rust/`: `tarjoman-core`
+  (a port of `tarjoman_core.py`, 405 tests), `tarjoman-app` (the iced
+  GUI — shell, RTL, book view, workers, batch, settings, connection
+  test and cost guard, export, crash guard; 60 tests) and
+  `tarjoman-cli` (16 tests). The GUI binary is `tarjoman`, the CLI is
+  `tarjoman-cli`. CI (`.github/workflows/ci.yml`) runs fmt, clippy,
+  the full test suite and a release build on `ubuntu-latest` and
+  `windows-latest`.
+- **`tarjoman-cli` — the headless whole-book runner.** Translate every
+  unfinished page of a PDF/EPUB without the GUI: `--start`/`--end`
+  page ranges, `--direction`, `--model`, `--api-key`, `--quality`,
+  `--qc`, `--structure`, `--markdown`/`--html` export, `--config-dir`.
+  Exit codes: 0 finished (including "nothing to do"), 1 failure,
+  2 quota stop.
+- **The Aether/Psiphon tunnel subsystem is dropped** in the Rust app.
+  The provider is now reached over your normal connection: OS and
+  system proxies plus `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` are
+  honoured, Settings → Advanced carries a network-proxy field, and
+  loopback local servers (Ollama / LM Studio) always stay direct. The
+  Settings "connection" tab was tunnel-only and is gone — the dialog
+  now has three tabs. The installer no longer ships the vendor Aether
+  files or the Aether/Psiphon version-check script.
+- **Cross-platform.** Linux and macOS join Windows as targets; the UI
+  font (Vazirmatn, SIL OFL) is bundled, so there is no system-font
+  dependency. Config lives in `%APPDATA%\tarjoman\` (Windows) or
+  `~/.config/tarjoman/` (Linux/macOS); keys are DPAPI-encrypted on
+  Windows and base64-obfuscated elsewhere.
+- **Packaging.** `tarjoman.iss` now builds around the Rust binary
+  (`tarjoman.exe`; the installer is `tarjoman-<version>-setup.exe`,
+  same AppId as before so existing installs upgrade in place).
+  `THIRD_PARTY_NOTICES.md` is rewritten for the Rust crates — MuPDF
+  (AGPL-3.0) keeps its full license text; the Aether, Psiphon, PattN,
+  PyQt6/Qt 6, PyMuPDF, Pillow, google-genai, Pydantic, Python and
+  PyInstaller notices are dropped, and the Vazirmatn font is added.
 - **Renamed: Kaman AI Translator → Tarjoman.** The app, its window title,
   its config folder and its source tree are rebranded. Concretely: the core
   module `kaman_core.py` is now `tarjoman_core.py`, the Inno Setup script
@@ -15,11 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identity folder moves with it, so the WARP identity re-registers on the
   first run after upgrading), and every `KAMAN_*` environment variable is
   now `TARJOMAN_*` (`KAMAN_CONFIG_DIR` is still honoured as a fallback).
-  The published Windows installer keeps its file name
-  `kaman-ai-translator-<version>-setup.exe` until the Rust build replaces
-  it. Nothing else changed: no option was added or removed, and every
-  entry below is left exactly as it was written, since it describes what
-  shipped at the time.
+  The Windows installer the Rust build produces is
+  `tarjoman-<version>-setup.exe`; the pre-Rust file name
+  `kaman-ai-translator-<version>-setup.exe` is retired. Nothing else
+  changed: no option was added or removed, and every entry below is left
+  exactly as it was written, since it describes what shipped at the time.
 - The same rebrand is applied across the Rust workspace under `rust/`
   (`tarjoman-core`, `tarjoman-app`, `tarjoman-cli`; the binary is
   `tarjoman`). See `RUST-REBUILD-PLAN.md`.

@@ -8,9 +8,12 @@ provider you configure yourself.
 ## Where your key lives
 
 - You enter your API key in the app's Settings. It is masked on screen
-  and stored encrypted with Windows DPAPI, tied to your Windows user
-  account, in `%APPDATA%\tarjoman\config.json`. Settings
-  shows this folder and can open it, so you can inspect it yourself.
+  and stored encrypted in the app's config folder —
+  `%APPDATA%\tarjoman\config.json` on Windows, `~/.config/tarjoman/
+  config.json` on Linux and macOS. On Windows the key is encrypted
+  with DPAPI, tied to your Windows user account; elsewhere it is
+  base64-obfuscated. Settings shows this folder and can open it, so
+  you can inspect it yourself.
 - The key is sent only to the provider you configured (Gemini,
   Anthropic, or your OpenAI-compatible server), as part of requests
   you start. With a local server such as Ollama or LM Studio, nothing
@@ -32,23 +35,17 @@ provider you configure yourself.
 - The app never sees, asks for, or stores your Google or Anthropic
   password. You sign in on the provider's page and paste the created
   key back into Settings yourself.
-- When the page opens through the app's secure connection and your
-  default browser is Chromium-based (Chrome, Edge, Brave, Opera or
-  Vivaldi), it uses a separate window with a dedicated browser
-  profile. That
-  sign-in persists for next time, stays apart from your everyday
-  browsing, and can be cleared at any time in Settings → Advanced.
-- Prefer your normal browser? Create the key there and paste it in.
-  The app works exactly the same.
+- The key page opens in your default browser. Create the key there
+  and paste it into Settings; the app works exactly the same either
+  way.
 
 ## Protect yourself
 
 - Treat an API key like a password: never paste it into chats,
   issues, screenshots, or third-party websites. Anyone holding it can
   spend your quota or balance.
-- Download the installer only from this repository's releases page.
-  The current release publishes exactly one asset, the Windows installer
-  (`kaman-ai-translator-<version>-setup.exe`). The installer is not
+- Download the installer only from this repository's releases page
+  (`tarjoman-<version>-setup.exe` on Windows). The installer is not
   code-signed, so Windows SmartScreen may warn; only proceed for a
   file you downloaded from the official release.
 - Watch quota and cost: whole-book translation uses many requests
@@ -61,33 +58,25 @@ provider you configure yourself.
   payment) belong to the provider. This app does not bypass them;
   give the provider your own correct details and follow its terms.
 
-## The built-in secure connection
+## Reaching the provider
 
 This is a translation app, not a VPN: it never routes your whole
-computer or other programs. The optional secure connection carries
-only this app's own traffic: requests to your configured provider,
-the "Get key" page window, short connectivity/exit checks while the
-route is verified, and — only when you press it in Settings →
-Advanced — the manual update check/download for the bundled Aether
-core and Psiphon server list from their official GitHub/S3 locations,
-verified before use. No book text or API key is sent in those checks
-or downloads. It is used when that provider is unreachable directly —
-for example where it is filtered or sanctioned. It can be set to
-Automatic (default), Always secure, or Always direct (fully off).
-Local servers stay direct by default; an optional "Tunnel for
-localhost" setting, off unless you turn it on, keeps the tunnel up
-for a local engine and re-launches the local 9Router service (if
-present) through it, while the app itself still talks to localhost
-directly. It does not reroute arbitrary local services such as Ollama
-or LM Studio. No separate VPN is needed. The route is
-provided by the
-open-source Aether core with Psiphon as a fallback exit, bundled
-unmodified as a separate process; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Remote network
-paths enforce TLS 1.2+ with certificate and hostname verification
-(a local server you configure over plain `http://localhost` stays
-plain HTTP on your own machine), and the
-header badge always shows the real current route.
+computer or other programs. Every request goes straight from the app
+to the provider you configured, over your normal network connection.
+The app honours your OS proxy and the standard `HTTP_PROXY` /
+`HTTPS_PROXY` / `ALL_PROXY` environment variables, and Settings →
+Advanced carries a network-proxy field for the active engine when you
+want to name one explicitly. A local server over `http://localhost`
+always stays direct, so a system proxy that refuses loopback cannot
+break Ollama or LM Studio.
+
+The pre-3.7 Windows builds bundled a secure-connection core (Aether
+with Psiphon) for filtered or sanctioned regions; the Rust app drops
+it — your own connection, VPN or proxy is the route now.
+
+Remote network paths enforce TLS 1.2 or newer with certificate and
+hostname verification (a local server you configure over plain
+`http://localhost` stays plain HTTP on your own machine).
 
 ## Reporting a problem
 

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      # The only system deps in the tree come from the PDF/font stack:
+      # `mupdf-sys` runs bindgen (libclang) and cc over the bundled MuPDF C
+      # sources, and the `mupdf` crate pulls `font-kit`, which pkg-configs for
+      # fontconfig and freetype2. iced needs none: tiny-skia is pure CPU
+      # rendering, and the x11/wayland backends dlopen their libraries at
+      # runtime rather than linking them at build time.
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libfontconfig1-dev libfreetype-dev libexpat1-dev zlib1g-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        # Deliberately not `-D warnings`: tarjoman-core carries a set of
+        # accepted lints (plan §9.4) that fail the build on style, not on
+        # correctness. The CLI target is clean and stays that way.
+        run: cargo clippy --workspace --all-targets
+
+      - name: test
+        # This is also the first time the cfg(windows) code — the DPAPI FFI,
+        # secrets::append_line and the chrono dependency — is compiled and
+        # tested anywhere (plan §9.3); only the Linux target exists locally.
+        run: cargo test --workspace
+
+      - name: build (release)
+        run: cargo build --release
+
+      - name: upload release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarjoman-${{ runner.os }}
+          path: rust/target/release/tarjoman${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error

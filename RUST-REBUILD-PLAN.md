@@ -16,7 +16,10 @@ and the prose in every doc. Six groups of names are deliberate hold-outs
 file name, `CHANGELOG.md`'s history, and the repo root directory) — listed in
 §9.5. Two data-compatibility costs of the rename are recorded in D4 and §9.3.
 
-Status: **M1–M4 done, M5 remaining.** `tarjoman-core` is ~95% ported (20
+Status: **M1–M4 done; M5 in progress — CI, the installer script, the
+config-folder decision and the docs sweep are done, and the Python-tree
+retirement is decided (gated on the integration-script port).**
+`tarjoman-core` is ~95% ported (20
 top-level modules + the `engines` and `extract` slices, 28 files, 27,692 LOC,
 405 tests green). `tarjoman-app` is the full iced shell — all eight M3 slices,
 60 tests. **`tarjoman-cli` is done** — the headless whole-book runner, the
@@ -24,7 +27,8 @@ Phase-1 gate, 16 tests. The **iced spike is done and passed**: `tarjoman-app`
 renders Persian with full Arabic contextual shaping and bidi (6.0 MB stripped
 release binary), so D1 is a verified choice and not just an elimination (§4,
 §5). Decisions D1–D7 are **resolved**; the open questions in §8 are answered.
-What remains is M5 (§5): packaging, CI, docs and parity.
+What remains is M5 (§5): the first CI run's verdict on the `cfg(windows)`
+code, and the Python-tree retirement.
 
 ---
 
@@ -83,6 +87,7 @@ which is exactly the seam that makes this rebuild tractable.
 
 ```
 tarjoman/
+├── .github/workflows/ci.yml     CI — fmt/clippy/test/release (ubuntu+windows)
 ├── RUST-REBUILD-PLAN.md        this file
 ├── tarjoman_core.py             Python tree — stays until parity (§5, M5)
 ├── translator_app_v3.py
@@ -983,22 +988,60 @@ The suite is **16 CLI tests**: 6 in `args.rs`, 8 in `main.rs` over the parser
 helpers, and the 2 fixture ones. Core is **405**, the app **60** — all green,
 `cargo clippy -p tarjoman-cli --all-targets` clean.
 
-**M5 — Packaging, CI, docs, parity.**
-- Adapt `tarjoman.iss` (Inno Setup) to the `tarjoman` name and
-  binary; drop vendor Aether files. The *rename* half of this is already done
-  (§9.5) — what is left is pointing it at the Rust binary and dropping the
-  `vendor\aether\*` and `vendor\psiphon_*` `Source:` lines, which means a new
-  `MyAppExeName` / `OutputBaseFilename` and a new `AppId` decision (change it
-  and existing installs stop upgrading in place).
-- Decide whether the Rust install inherits the Python config folder
-  (`%APPDATA%\tarjoman\` now, vs the pre-rename `…\kaman-ai-translator\`).
-  Both trees read the same folder since §9.5, so a one-time copy or a
-  documented `TARJOMAN_CONFIG_DIR` is the whole job.
-- GitHub Actions on `windows-latest`: `cargo test` + `cargo build --release` +
-  installer. The repo currently has no CI.
-- Strip tunnel sections from README / docs / CHANGELOG / THIRD_PARTY_NOTICES;
-  drop PyQt/PyMuPDF notices, add Rust crate notices.
-- Retire the Python tree once parity is reached.
+**M5 — Packaging, CI, docs, parity.** In progress; four of five items done.
+
+- ✅ **`tarjoman.iss` adapted to the Rust binary.** It now points at
+  `rust\target\release\tarjoman.exe`, `MyAppExeName` is `tarjoman.exe`,
+  `MyAppVersion` is `3.7.0` (the workspace version), the output is
+  `installer-output\tarjoman-<version>-setup.exe`, and the four
+  `vendor\…` `Source:` lines plus the whole Aether/Psiphon `[Code]`
+  block are gone. **The AppId is kept** (`{{5B4612D3-…}`) so existing
+  installs upgrade in place — recorded in the file's header comment,
+  which is the warning this block carried. `OutputDir` is now the
+  repo-relative `installer-output` instead of the old build machine's
+  `E:\translator-build\…`.
+- ✅ **Config-folder decision: document, don't copy.** Nothing migrates
+  on its own (§9.3), and the pre-rename folder is the only orphan
+  (§9.5), so the migration path is documented rather than scripted:
+  copy `…\kaman-ai-translator\` into `…\tarjoman\` once, or set
+  `TARJOMAN_CONFIG_DIR` (the older `KAMAN_CONFIG_DIR` is still
+  honoured) at the old folder. Written into the README's Install
+  section and `docs/Getting-Started.md`.
+- ✅ **CI exists:** `.github/workflows/ci.yml` — one job matrixed over
+  `ubuntu-latest` and `windows-latest`, each running `cargo fmt
+  --all --check`, `cargo clippy --workspace --all-targets`,
+  `cargo test --workspace`, `cargo build --release` (working
+  directory `rust/`), and uploading the release binary as an artifact.
+  The Linux job installs the only system deps the tree needs (libclang
+  for mupdf-sys/bindgen, fontconfig/freetype for font-kit; iced needs
+  none — tiny-skia is CPU-only and the x11/wayland backends dlopen at
+  runtime). The **installer is deliberately not in CI yet**: ISCC is
+  not on a GitHub runner by default, and the `.iss` staging
+  (`E:\translator-build\dist\…`) is gone, so an Inno job can be added
+  once a release is cut (a `Maxim-Lobanov/inno-setup-action`-style
+  step is the usual route). The `windows-latest` leg is also the first
+  time the `cfg(windows)` code — DPAPI FFI, `secrets::append_line`,
+  `chrono` — is compiled anywhere (§9.3); its verdict is pending the
+  first push.
+- ✅ **Docs swept.** README (tunnel hook and section rewritten around
+  system/env proxies and the Settings proxy field, three-platform
+  requirements, `cargo` build instructions, the 165 MB figure and the
+  four-tabs claim corrected, the license paragraph rewritten for the
+  crates), THIRD_PARTY_NOTICES.md (Aether/Psiphon/PattN/PyQt6/PyMuPDF/
+  Pillow/google-genai/Pydantic/Python/PyInstaller notices dropped; a
+  Rust-crate table added from `cargo metadata`, the MuPDF AGPL-3.0
+  full text kept, the Vazirmatn OFL notice added — 1,437 → 729
+  lines), CHANGELOG `## Unreleased` (M4/M5 entries; the rename bullet's
+  installer-name hold-out retired), CONTRIBUTING.md, SECURITY.md and
+  all five `docs/*.md` pages. The six deliberate hold-outs of §9.5
+  (Kamand, author/repo slug, CHANGELOG history, repo root) are
+  untouched.
+- 🔶 **Python-tree retirement: decided, not yet done.** §8's
+  recommendation stands — retire it, but keep `tests/*.py` until the
+  Qt-free scripts are ported (the Phase-1 row above is still 🔶
+  partial). So `translator_app_v3.py` and `tarjoman_core.py` stay for
+  now as the executable spec; the retirement is the last M5 item and
+  is gated on that port, not on the packaging.
 
 ---
 
@@ -1114,8 +1157,9 @@ replaces all — that bug surfaced as `**Chapter One**` → `Chapter One**`.
   **in Python** (L360). Python's own bug; the Rust equivalent passes.
 - **Only `x86_64-unknown-linux-gnu` is installed**, so the Windows path is
   unverified: the DPAPI FFI, `secrets::append_line` and the `chrono` dependency
-  are all `cfg(windows)` and have never been compiled here. Worth a
-  `windows-latest` run in M5 before calling the port done.
+  are all `cfg(windows)` and have never been compiled here. The
+  `windows-latest` CI job (§5, M5) is now the place that checks them;
+  its first verdict is pending the first push.
 - `Engine::generate` has no per-call *direction* argument — the caller passes the
   already-built `system` prompt (§9.2). M2 must not re-append the quality block.
   `PagePipeline::new` is the only place that folds a `structure_block` in.

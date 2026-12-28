@@ -11,12 +11,11 @@
 Works with Gemini, Anthropic Claude, or any OpenAI-compatible server.
 The interface is available in Persian, English and Arabic.
 
-**No separate VPN is needed.** If your provider is filtered or
-sanctioned on your connection, the app's optional built-in secure
-connection reaches it for you — used only for this app's own provider
-requests. If your provider is reachable directly, it stays off.
+**Lightweight by design.** One native executable per platform — no
+Python runtime, no bundled browser engine — with the same feature set
+on Windows, macOS and Linux.
 
-Tarjoman AI Translator is a Windows desktop app for long documents. A chat
+Tarjoman AI Translator is a desktop app for long documents. A chat
 window loses context, drifts in terminology from chapter to chapter, and
 loses everything when it crashes. This app is built around those failure
 modes: it extracts the book's structure, translates section by section
@@ -25,9 +24,9 @@ finished page immediately so you can pause, resume, or recover after a
 quota stop without losing work.
 
 - Website: [mhkaman.com](https://mhkaman.com)
-- Download: the Windows installer attached to the
-  [latest release](../../releases/latest) — the installer is the only
-  file you need; current releases publish only that installer.
+- Download: the installers attached to the
+  [latest release](../../releases/latest) — one per platform; the
+  release asset is the only file you need.
 
 > **Please read before you start:** this app has no account system and
 > no server of its own. You bring your own API key from Gemini,
@@ -51,9 +50,9 @@ quota stop without losing work.
   saved and shown — before the next page starts, for every provider.
   Sections within a page may translate in parallel (up to 3 requests
   at once); a deliberate delay between requests switches that back to
-  one-by-one behaviour. If the secure connection drops mid-book, it
-  rebuilds itself and the same page continues instead of the run
-  failing.
+  one-by-one behaviour. A request that fails transiently is retried,
+  and a section the provider times out on is split and continued —
+  finished pages are kept either way.
 - Scanned or corrupted PDF pages fall back to image reading (the
   chosen model must be able to read images). For EPUB books the
   rendered text is used, with the book's native XHTML text as a
@@ -109,7 +108,7 @@ quota stop without losing work.
 
 - Interface in Persian, English and Arabic, with correct right-to-left
   and left-to-right layout in each. Themes: System / Dark / Light.
-- Settings in four tabs; resetting settings to defaults keeps your
+- Settings in three tabs; resetting settings to defaults keeps your
   keys.
 - Export a page as TXT, the translated pages as Markdown, or a
   complete HTML book of the translated pages with page images (open
@@ -122,15 +121,18 @@ This section exists so you never have to wonder where your key or your
 Google/Anthropic sign-in goes.
 
 - **Your key stays on your computer.** You paste it into the app's
-  Settings, where it is masked on screen and stored encrypted with
-  Windows DPAPI, tied to your Windows user account, in
-  `%APPDATA%\tarjoman\`. Settings shows that exact folder
-  and can open it for you. The key is never in the source code, never
-  in a release, and never sent to the author — there is no author
-  server to send it to, and the app contains no telemetry. (If
-  Windows DPAPI itself fails, the app falls back to clearly labelled
-  base64 storage and logs the failure in `encrypt_fallback.log` in
-  that folder; delete and re-enter the key if you ever see that log.)
+  Settings, where it is masked on screen and stored encrypted in
+  the app's config folder — `%APPDATA%\tarjoman\` on Windows,
+  `~/.config/tarjoman/` on Linux and macOS. On Windows the key is
+  encrypted with DPAPI, tied to your Windows user account; elsewhere
+  it is base64-obfuscated (no OS keychain dependency). Settings
+  shows that exact folder and can open it for you. The key is never
+  in the source code, never in a release, and never sent to the
+  author — there is no author server to send it to, and the app
+  contains no telemetry. (If Windows DPAPI itself fails, the app
+  falls back to base64 storage and logs the failure in
+  `encrypt_fallback.log` in that folder; delete and re-enter the key
+  if you ever see that log.)
 - **The key is sent only to the provider you configured**, as part of
   the translation requests you start. If you use a local server
   (Ollama / LM Studio), requests — and the placeholder key those
@@ -147,14 +149,6 @@ Google/Anthropic sign-in goes.
   you would in your normal browser. The app never sees or stores your
   Google or Anthropic password; you sign in on the provider's page,
   and the app only receives the key you paste back into Settings.
-- **The separate browser window:** when the key page is opened through
-  the app's secure connection (below) and your default browser is
-  Chromium-based (Chrome, Edge, Brave, Opera or Vivaldi), it uses a
-  separate window with a dedicated browser profile, so that sign-in is kept
-  apart from your everyday browsing and is still there next time. You
-  can clear those sign-ins at any time from Settings → Advanced. You
-  can also skip this entirely: create the key in your normal browser
-  and paste it into Settings.
 - **Account checks are the provider's, not the app's.** Phone
   verification, region availability, and payment are between you and
   the provider. The app cannot bypass them, and no honest tool can
@@ -164,75 +158,68 @@ Google/Anthropic sign-in goes.
 ## Reaching your provider from a filtered or sanctioned region
 
 This is a book-translation app, not a VPN. It does not route your
-whole computer, your browser, or any other program anywhere.
+whole computer, your browser, or any other program anywhere: every
+request goes straight from the app to the provider you configured,
+over your normal network connection.
 
-Some users cannot reach Gemini or Claude directly from their own
-connection because the provider is filtered or sanctioned in their
-country. For that case the app includes an optional built-in secure
-connection, used **only for this app's own traffic**: requests to the
-provider you configured, the "Get key" page window described above,
-short connectivity/exit checks while the route is being verified, and
-— only when you press it in Settings → Advanced — the manual update
-check/download for the bundled Aether core and Psiphon server list
-(from their official GitHub/S3 locations, verified before use). No
-book text or API key is sent in those checks or downloads:
+If your connection filters or sanctions the provider, you have two
+honest options — both live outside the app, which is the point:
 
-- **Automatic (default):** your own connection is tried first; the
-  secure route opens only when the provider is actually unreachable.
-  Local servers stay direct by default. An optional "Tunnel for
-  localhost" setting, off unless you turn it on, keeps the tunnel up
-  for a local engine and re-launches the local 9Router service (if
-  present) through it so 9Router's own upstream traffic uses the
-  secure connection, while the app itself still talks to localhost
-  directly; it does not reroute arbitrary local services such as
-  Ollama or LM Studio.
-- **Always secure / Always direct:** you can force either behaviour.
-  With "Always direct" the secure connection stays fully off.
-- The header badge always shows the real current route in plain words
-  (Direct / Secure connection / Connecting… / Secure connection
-  failed / Offline). If the secure
-  route cannot come up, the app falls back to a direct connection and
-  says so — never silently.
-- The secure route is provided by the open-source **Aether** core
-  (with **Psiphon** as a fallback exit when needed), bundled unmodified
-  beside the app as a separate process, started and stopped with the
-  app, and fully independent of any other program on your computer.
-  See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for licenses
-  and source links.
-- Remote network paths enforce TLS 1.2 or newer with certificate and
-  hostname verification. A local server you point the app at over
-  plain `http://localhost` stays plain HTTP on your own machine, as
-  those servers expect.
+- **Use your system VPN or proxy.** The app honours your OS proxy
+  and the standard `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`
+  environment variables, so a system-wide VPN or a local proxy works
+  with no setting here.
+- **Or point the app at a proxy.** Settings → Advanced has a
+  network-proxy field; when it is filled in, the active engine's
+  requests go through the proxy you name (e.g. `http://127.0.0.1:7890`).
+  A local server over `http://localhost` always stays direct, so a
+  system proxy that refuses loopback cannot break Ollama or LM
+  Studio.
 
-If your provider is reachable directly, you never need this feature,
-and you can leave it off.
+Remote requests enforce TLS 1.2 or newer with certificate and
+hostname verification. A local server you point the app at over
+plain `http://localhost` stays plain HTTP on your own machine, as
+those servers expect.
+
+The pre-3.7 Windows builds bundled a secure-connection core (Aether
+with Psiphon) for exactly this case. The Rust app drops it: your own
+connection, VPN or proxy is the route now.
 
 ## System requirements
 
-- **Operating system:** 64-bit Windows 10 or Windows 11
+- **Operating system:** 64-bit Windows 10 or 11, macOS, or Linux
+  (X11 or Wayland)
 - **Processor:** dual-core, Intel Core i3 (4th generation) or equivalent
 - **Memory:** 2 GB RAM minimum, 4 GB recommended
-- **Disk space:** about 500 MB free for installation (the installer
-  itself is about 165 MB)
+- **Disk space:** the app is a single native executable with no
+  bundled runtime; a few hundred MB of free disk is comfortable
 - **Internet:** required for requests to your AI provider
 
 Translation runs on your provider's servers, not on your computer, so
 the app itself is light and runs comfortably on modest hardware. (With
 a local server such as Ollama or LM Studio, the requirements depend on
-that server and its model.) No separate VPN is needed, and the
-interface is available in Persian, English and Arabic.
+that server and its model.) The interface is available in Persian,
+English and Arabic.
 
 ## Install
 
-1. Download `kaman-ai-translator-<version>-setup.exe` from the
-   [latest release](../../releases/latest). The installer is the only
-   asset published with the current release; do not download executables
-   claiming to be this app from anywhere else.
-2. Run it. No Python is required. Installing over a previous version
-   keeps your settings, keys and saved translations.
+1. Download the installer for your platform from the
+   [latest release](../../releases/latest). Do not download
+   executables claiming to be this app from anywhere else.
+2. Run it. Nothing else is required — no Python, no runtime.
+   Installing over a previous version keeps your settings, keys and
+   saved translations.
 3. Windows SmartScreen may warn about an unrecognized app because the
    installer is not code-signed. Only continue if you downloaded it
    from this repository's releases page.
+
+**Upgrading from the pre-rename app** (config folder
+`…\kaman-ai-translator\` on Windows, `~/.config/kaman-ai-translator/`
+elsewhere): the app now reads `…\tarjoman\` (Windows) /
+`~/.config/tarjoman/` (Linux/macOS), and nothing migrates on its own.
+Either copy the old folder's contents into the new one, or point the
+app at the old folder with the `TARJOMAN_CONFIG_DIR` environment
+variable (the older `KAMAN_CONFIG_DIR` is still honoured).
 
 ## Quick start
 
@@ -278,9 +265,8 @@ truncated.
   live per-page request count is shown while translating).
 - Only translate books you have the right to translate, and follow
   your provider's terms of service and region rules.
-- Windows only. The interface languages are Persian, English and
-  Arabic; translation directions cover Persian, English, Arabic and
-  French.
+- The interface languages are Persian, English and Arabic;
+  translation directions cover Persian, English, Arabic and French.
 
 ## Troubleshooting
 
@@ -296,25 +282,35 @@ truncated.
 
 ## Building from source
 
-On Windows with Python 3.11 or newer:
+Rust 1.100 or newer (edition 2021). On Linux you also need the
+fontconfig/freetype headers and libclang for the bundled MuPDF build:
 
 ```bash
-git clone https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator.git
-cd kaman-ai-translator
-pip install -r requirements.txt
-python scripts/fetch_aether.py
-python translator_app_v3.py
+# Debian/Ubuntu
+sudo apt install libclang-dev libfontconfig1-dev libfreetype-dev
 ```
 
-`fetch_aether.py` downloads the official Aether core (with Psiphon)
-into `vendor/` and verifies its SHA-256; without it the app still
-runs, but the built-in secure connection has no core to start. The
-published Windows installer is built from this source with PyInstaller
-and Inno Setup (`tarjoman.iss`); the PyInstaller packaging
-step itself is not scripted in this repository, so building the exact
-published installer from a fresh clone takes some manual setup. The
-bundled Aether/Psiphon binaries are the official, unmodified releases
-of those projects (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+Then, from the repository root:
+
+```bash
+cd rust
+cargo run -p tarjoman-app                    # the GUI
+cargo run -p tarjoman-cli -- book.pdf --direction en2fa --structure
+```
+
+`cargo test --workspace` runs the full suite (core, app and CLI).
+The Windows installer is built with Inno Setup from `tarjoman.iss`
+after a release build:
+
+```bash
+cd rust && cargo build --release && cd ..
+iscc tarjoman.iss   # or open the file in the Inno Setup Compiler
+```
+
+The Python implementation (`translator_app_v3.py` + `tarjoman_core.py`)
+still runs from this repository (`pip install -r requirements.txt &&
+python translator_app_v3.py`) and is kept as the executable spec until
+the last Qt-free test scripts are ported (plan §5, M5).
 
 ## License
 
@@ -325,10 +321,10 @@ Copyright (C) 2026 Mohammad Hasan Kaman.
 Releases up to v3.3.0 were published under the MIT License and remain
 available under those terms; this and later releases are GPL-3.0.
 
-Bundled third-party components keep their own licenses, all
-unmodified: Aether under AGPL-3.0 and the Psiphon tunnel core under
-GPL-3.0, each run as a separate process, plus the bundled Python
-libraries (PyQt6/Qt 6, PyMuPDF/MuPDF, Pillow, the Google Gen AI SDK
-and Pydantic) and the Python runtime. Full texts and source links
-are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in
-the installer.
+Bundled third-party components keep their own licenses: the Rust
+crates the app links against (iced and its rendering stack, MuPDF
+via the `mupdf` crate, reqwest, and the rest — MuPDF itself is
+AGPL-3.0; the crates are MIT/Apache-2.0 unless noted), plus the
+bundled Vazirmatn font (SIL OFL). Full notices are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in the
+installer.

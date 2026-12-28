@@ -15,43 +15,47 @@ Never paste an API key, password, or a screenshot showing them into an issue or 
 
 ## Development setup
 
+The app lives in the Cargo workspace under `rust/` (Rust 1.100 or newer, edition 2021). On Linux you also need the fontconfig/freetype headers and libclang for the bundled MuPDF build:
+
 ```bash
-git clone https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator.git
-cd kaman-ai-translator
-python -m venv .venv
-.venv\Scripts\activate          # Windows
-pip install -r requirements.txt
-python translator_app_v3.py
+# Debian/Ubuntu
+sudo apt install libclang-dev libfontconfig1-dev libfreetype-dev
 ```
 
-Requirements: Windows + Python 3.11+ (key encryption uses Windows DPAPI). No API key is needed to develop or test — the suite runs on fake engines and temporary profiles, and must never read or write a real user profile.
+```bash
+git clone https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator.git
+cd kaman-ai-translator/rust
+cargo run -p tarjoman-app                   # the GUI
+cargo run -p tarjoman-cli -- book.pdf --list-directions
+```
+
+No API key is needed to develop or test — the suite runs on fake engines and temporary profiles, and must never read or write a real user profile.
 
 ## Architecture at a glance
 
-| Layer | File | Rule |
-|---|---|---|
-| UI & workers | `translator_app_v3.py` | PyQt6, `QThread` workers with signals — never block the GUI thread |
-| Core | `tarjoman_core.py` | No Qt imports. Config + DPAPI encryption, prompts, chunking, structure analysis, engines, job store, exporters — fully testable headlessly |
-| Secure connection | `tunnel.py` | Optional route for this app's own provider requests only; this is a translation app, not a VPN |
-| Local services | `local_router.py`, `psiphon_servers.py` | Optional localhost routing (off by default) and the signed Psiphon server list |
-| Core updates | `updater.py`, `scripts/fetch_aether.py` | Verified Aether/Psiphon core updates; bundled cores stay unmodified |
-| Tests | `tests/` | Offline suite (fake engines, temporary profiles) |
+| Crate | Rule |
+|---|---|
+| `tarjoman-core` | The headless core: config, secrets (DPAPI on Windows, base64 elsewhere), prompts, chunking, structure analysis, engines, job store, exporters. No UI imports; fully testable headlessly |
+| `tarjoman-app` | The iced GUI (the `tarjoman` binary): window, RTL layout, workers, batch, settings, export. Long work runs on worker threads and reaches the UI through messages — never block the GUI thread |
+| `tarjoman-cli` | The headless whole-book runner (the `tarjoman-cli` binary): the same core, no GUI |
+| `tests/` + `*.py` | The Python implementation (`translator_app_v3.py`, `tarjoman_core.py`) and its offline suite — the executable spec the Rust port is checked against; kept until the Qt-free test scripts are ported (plan §5, M5) |
 
-Long operations always run in a worker thread; the UI only reacts to signals.
+`RUST-REBUILD-PLAN.md` is the source of truth for what is ported, what was dropped (the Aether/Psiphon tunnel subsystem), and why.
 
 ## Before you open a pull request
 
-1. Run the relevant tests and keep them green.
+1. Run the relevant tests and keep them green (`cargo test --workspace`).
 2. Add tests for whatever you change.
-3. Update the docs in the same PR if you change behavior (`README.md`, `docs/`).
-4. Keep the Windows installer build working (PyInstaller + Inno Setup, see `tarjoman.iss`).
+3. Keep `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` clean (the accepted core lints aside — see the plan §9.4).
+4. Update the docs in the same PR if you change behavior (`README.md`, `docs/`).
+5. Keep the Windows installer build working (Inno Setup, see `tarjoman.iss`).
 
 ## Conventions
 
 - English in identifiers, commit messages and docs. Existing code comments are largely Persian; match the file you are editing.
-- No Qt in `tarjoman_core.py`.
+- No UI imports in `tarjoman-core`.
 - Errors shown to the user are plain and actionable in the interface language, never raw server text and never containing secrets.
-- API keys stay on the user's PC, encrypted with Windows DPAPI, and are sent only to the provider the user configured. See `SECURITY.md`.
+- API keys stay on the user's PC — DPAPI-encrypted on Windows, base64-obfuscated elsewhere — and are sent only to the provider the user configured. See `SECURITY.md`.
 
 ## License
 
