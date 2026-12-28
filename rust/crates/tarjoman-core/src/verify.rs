@@ -506,7 +506,7 @@ static FALLBACK_NOTICES_POPPED: AtomicUsize = AtomicUsize::new(0);
 /// builds over that field:
 ///
 /// ```
-/// use kaman_core::verify::pop_fallback_notice;
+/// use tarjoman_core::verify::pop_fallback_notice;
 /// let mut notice = "مدل جایگزین استفاده شد".to_string();
 /// let mut read = || std::mem::take(&mut notice);
 /// assert_eq!(pop_fallback_notice(&mut read), "مدل جایگزین استفاده شد");

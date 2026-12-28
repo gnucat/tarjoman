@@ -6,7 +6,7 @@
 //! page pipeline: quota stops the book, transient means "split the section
 //! in half and retry", cancelled means "the user pressed stop".
 
-/// The error type used across `kaman-core`.
+/// The error type used across `tarjoman-core`.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     /// Generic failure carrying a localised (fa/en/ar) message.

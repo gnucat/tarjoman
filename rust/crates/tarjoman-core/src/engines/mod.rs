@@ -390,10 +390,8 @@ impl EngineBase {
 ///   targets with a 503 and the gateway is never contacted
 ///   (`trust_env=False`).
 pub fn build_client(proxy_url: &str, base_url: &str) -> Result<reqwest::blocking::Client> {
-    let mut builder = reqwest::blocking::Client::builder().user_agent(format!(
-        "kaman-ai-translator/{}",
-        crate::config::APP_VERSION
-    ));
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(format!("tarjoman/{}", crate::config::APP_VERSION));
     let proxy = proxy_url.trim();
     if !proxy.is_empty() {
         let parsed =

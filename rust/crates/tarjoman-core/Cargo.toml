@@ -1,6 +1,6 @@
 [package]
-name = "kaman-core"
-description = "Qt-free core logic for Kaman AI Translator (config, engines, extraction, export)"
+name = "tarjoman-core"
+description = "Qt-free core logic for Tarjoman (config, engines, extraction, export)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,9 +1,9 @@
-//! `kaman-core` — the Qt-free core of Kaman AI Translator.
+//! `tarjoman-core` — the Qt-free core of Tarjoman.
 //!
 //! Rust rebuild of `kaman_core.py`, minus the Aether/Psiphon tunnel
 //! subsystem. Everything here is headless: no GUI, no async runtime, no
-//! windowing. The GUI (`kaman-app`) owns worker threads and calls into this
-//! crate; the CLI (`kaman-cli`) drives a whole book from the command line.
+//! windowing. The GUI (`tarjoman-app`) owns worker threads and calls into this
+//! crate; the CLI (`tarjoman-cli`) drives a whole book from the command line.
 //!
 //! Concurrency contract: the crate is synchronous. Parallel sections are
 //! capped at [`config::MAX_PARALLEL_REQUESTS`] by the caller (a semaphore

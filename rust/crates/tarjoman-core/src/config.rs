@@ -5,10 +5,12 @@
 //! `_ensure_profiles`, `load_config`, `save_config`, `reset_settings`,
 //! `validate_config`, `config_dir`).
 //!
-//! The on-disk shape is deliberately identical to the Python app's so an
-//! existing `%APPDATA%\kaman-ai-translator\config.json` keeps working:
-//! secret fields carry the `dpapi:` / `b64:` prefixes, profiles are nested
-//! per engine, and the write is atomic (tmp + rename).
+//! The on-disk shape is deliberately identical to the Python app's: secret
+//! fields carry the `dpapi:` / `b64:` prefixes, profiles are nested per
+//! engine, and the write is atomic (tmp + rename). The *folder* is not — the
+//! rebrand moved it from `kaman-ai-translator` to `tarjoman`, so a config the
+//! Python app wrote is not picked up until the user points `TARJOMAN_CONFIG_DIR`
+//! (or `KAMAN_CONFIG_DIR`, still honoured) at it.
 //!
 //! **Tunnel note:** `CONFIG_DEFAULTS` in Python also carries a `tunnel`
 //! key. It is dropped here; because serde ignores unknown fields, an old
@@ -25,7 +27,7 @@ use crate::i18n::msg;
 use crate::secrets::{encrypt_secret, is_encrypted, try_decrypt_secret};
 use crate::types::Lang;
 
-pub const APP_NAME: &str = "kaman-ai-translator";
+pub const APP_NAME: &str = "tarjoman";
 /// 3.7.0 continues the Python line (3.6.18) — config-compatible on purpose.
 pub const APP_VERSION: &str = "3.7.0";
 
@@ -176,14 +178,14 @@ impl<'de> Deserialize<'de> for Theme {
 
 static CONFIG_BASE_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Where the app looks for its config. `KAMAN_CONFIG_DIR` wins, then an
+/// Where the app looks for its config. `TARJOMAN_CONFIG_DIR` wins, then an
 /// explicit [`set_config_base`], then (under a test runner) a throwaway
 /// temp folder, then the platform default.
 ///
 /// The test-runner redirect exists because of the 3.6.17 lost-key bug: a
 /// settings-save test wrote its synthetic config over the real
 /// `config.json` and wiped every stored key. `cfg!(test)` plus
-/// `KAMAN_TEST_MODE=1` is the signal the shipped app never sets.
+/// `TARJOMAN_TEST_MODE=1` is the signal the shipped app never sets.
 #[derive(Debug, Clone)]
 pub struct Paths {
     base: PathBuf,
@@ -202,7 +204,7 @@ impl Paths {
     /// A throwaway directory, for tests that must not share state.
     pub fn temp() -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "kaman-translator-test-{}-{}",
+            "tarjoman-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -240,7 +242,7 @@ impl Paths {
 
     /// Assets bundled next to the executable (icons, fonts, indicator gifs).
     pub fn resource_path(&self, name: &str) -> PathBuf {
-        if let Ok(dir) = std::env::var("KAMAN_ASSETS") {
+        if let Ok(dir) = std::env::var("TARJOMAN_ASSETS") {
             return Path::new(&dir).join(name);
         }
         let exe_dir = std::env::current_exe()
@@ -252,7 +254,7 @@ impl Paths {
 }
 
 pub fn test_mode() -> bool {
-    cfg!(test) || std::env::var("KAMAN_TEST_MODE").as_deref() == Ok("1")
+    cfg!(test) || std::env::var("TARJOMAN_TEST_MODE").as_deref() == Ok("1")
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -266,6 +268,14 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 pub fn config_base() -> PathBuf {
+    if let Ok(dir) = std::env::var("TARJOMAN_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    // The Python app's name for the same variable. Kept so a user who already
+    // exports `KAMAN_CONFIG_DIR` keeps pointing the rebranded app at the same
+    // folder instead of silently falling back to the default.
     if let Ok(dir) = std::env::var("KAMAN_CONFIG_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
@@ -278,7 +288,7 @@ pub fn config_base() -> PathBuf {
     }
     if test_mode() {
         // Never touch the owner's real config under a test runner.
-        return std::env::temp_dir().join("kaman-translator-test");
+        return std::env::temp_dir().join("tarjoman-test");
     }
     #[cfg(windows)]
     if let Ok(appdata) = std::env::var("APPDATA") {

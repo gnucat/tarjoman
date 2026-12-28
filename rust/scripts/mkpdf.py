@@ -1,6 +1,6 @@
 """Build a small multi-page PDF without any PDF library.
 
-Used by the `kaman-app` book tests and by the screenshot fixture, so it stays
+Used by the `tarjoman-app` book tests and by the screenshot fixture, so it stays
 dependency-free on purpose: `reportlab`/`fpdf` are not workspace deps and the
 script only needs to produce something MuPDF will actually parse.
 

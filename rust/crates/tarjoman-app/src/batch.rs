@@ -44,13 +44,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kaman_core::config::{Config, Paths};
-use kaman_core::engines::{make_engine, Engine};
-use kaman_core::extract::pdf::PdfDoc;
-use kaman_core::jobs::JobStore;
-use kaman_core::qc;
-use kaman_core::translate::{translate_page, PageHooks, PageRequest, Translated};
-use kaman_core::Error;
+use tarjoman_core::config::{Config, Paths};
+use tarjoman_core::engines::{make_engine, Engine};
+use tarjoman_core::extract::pdf::PdfDoc;
+use tarjoman_core::jobs::JobStore;
+use tarjoman_core::qc;
+use tarjoman_core::translate::{translate_page, PageHooks, PageRequest, Translated};
+use tarjoman_core::Error;
 
 use crate::book::Book;
 use crate::dialogs::BatchDialog;
@@ -591,11 +591,11 @@ fn one_page(
 
 /// `quality_mode_of(self.cfg) == "fast"` (L2452).
 fn quality_is_fast(config: &Config) -> bool {
-    // `verify::QualityMode` is private; `kaman_core::QualityMode` is the
+    // `verify::QualityMode` is private; `tarjoman_core::QualityMode` is the
     // re-exported one, which is what the match names.
     matches!(
-        kaman_core::verify::quality_mode_of(Some(&config.quality_mode)),
-        kaman_core::QualityMode::Fast
+        tarjoman_core::verify::quality_mode_of(Some(&config.quality_mode)),
+        tarjoman_core::QualityMode::Fast
     )
 }
 
@@ -863,7 +863,7 @@ mod tests {
     /// config's delay with the run's (L2340), the way Python did.
     #[test]
     fn a_run_carries_its_own_delay_into_the_config_it_clones() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-batch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-batch-{}", std::process::id()));
         let path = crate::book::sample_book(&dir, "batch.pdf", 2);
         let paths = Paths::from_base(dir.clone());
         let mut config = config();

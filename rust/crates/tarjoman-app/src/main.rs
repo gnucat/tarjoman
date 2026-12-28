@@ -1,4 +1,4 @@
-//! Kaman AI Translator — the iced shell (RUST-REBUILD-PLAN.md, M3 slice 1).
+//! Tarjoman — the iced shell (RUST-REBUILD-PLAN.md, M3 slice 1).
 //!
 //! The window chrome ported from `ModernTranslatorApp.init_ui` in
 //! `translator_app_v3.py`: header, navigation, language and review bars, and
@@ -33,12 +33,12 @@ use std::time::{Duration, Instant};
 use batch::{BatchEvent, BatchHandles, BatchJob, BatchParams, BatchState, PendingBatch};
 use book::{Book, Opened, PageBody, PageJob, Translated, WorkerEvent, WorkerHandles};
 use dialogs::{BatchDialog, MessageBox, RangeChoice, ResumeChoice};
-use kaman_core::config::{Config, Paths, Provider, Theme as ConfigTheme};
-use kaman_core::engines::{make_engine, Engine};
-use kaman_core::jobs::JobStore;
-use kaman_core::types::{Lang, QualityMode};
 use serde_json::Value;
 use settings::{SettingsDialog, SettingsTab};
+use tarjoman_core::config::{Config, Paths, Provider, Theme as ConfigTheme};
+use tarjoman_core::engines::{make_engine, Engine};
+use tarjoman_core::jobs::JobStore;
+use tarjoman_core::types::{Lang, QualityMode};
 
 use iced::widget::text_editor;
 use iced::{theme, Task, Theme};
@@ -75,7 +75,8 @@ where
 /// The page worker's outcome — its `Result`, wrapped in the panic slot
 /// [`std::panic::catch_unwind`] adds. Spelled out once because clippy's
 /// `type_complexity` fires on the nested shape otherwise.
-type WorkerOutcome = Result<Result<Translated, kaman_core::Error>, Box<dyn std::any::Any + Send>>;
+type WorkerOutcome =
+    Result<Result<Translated, tarjoman_core::Error>, Box<dyn std::any::Any + Send>>;
 
 /// The single-page worker's outcome, panic included — [`catch_slot`]'s worker
 /// counterpart. A panicking page still reports, so `on_page_failed` lifts the
@@ -85,9 +86,9 @@ type WorkerOutcome = Result<Result<Translated, kaman_core::Error>, Box<dyn std::
 fn single_worker_done(outcome: WorkerOutcome) -> WorkerEvent {
     match outcome {
         Ok(inner) => WorkerEvent::Done(inner),
-        Err(payload) => {
-            WorkerEvent::Done(Err(kaman_core::Error::msg(crash::reason(payload.as_ref()))))
-        }
+        Err(payload) => WorkerEvent::Done(Err(tarjoman_core::Error::msg(crash::reason(
+            payload.as_ref(),
+        )))),
     }
 }
 
@@ -239,7 +240,7 @@ pub struct AiStructureState {
 
 /// iced requires `Message: Debug + Clone`. `Clone` is cheap here: the two
 /// payloads that carry data are a `String` (the text to copy) and the worker's
-/// `Result`, both of which `kaman-core` already made `Clone`.
+/// `Result`, both of which `tarjoman-core` already made `Clone`.
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenBook,
@@ -248,7 +249,7 @@ pub enum Message {
     TranslatePage,
     /// The worker finished. The `Result` is what the panel or the status bar
     /// shows.
-    Translated(Result<Translated, kaman_core::Error>),
+    Translated(Result<Translated, tarjoman_core::Error>),
     /// A report from the in-flight worker — a status line, a streamed chunk
     /// or the finished page. `Done` is the `result_ready`/`failed`/`cancelled`
     /// signals collapsed into one; the slice-2 `Translated` arm above is kept
@@ -373,7 +374,7 @@ pub enum Message {
     /// the job at `path`, even if another book is open by now.
     AiStructureDone {
         path: PathBuf,
-        structure: kaman_core::structure::AiStructure,
+        structure: tarjoman_core::structure::AiStructure,
     },
     /// …or it failed, or had nothing to add.
     AiStructureFailed,
@@ -503,7 +504,7 @@ impl App {
 fn boot() -> (App, Task<Message>) {
     let config = Config::load();
     strings::set_ui_lang(config.ui_lang);
-    kaman_core::i18n::set_language(config.ui_lang);
+    tarjoman_core::i18n::set_language(config.ui_lang);
     let mut app = App::from_config(config);
     let mut task = match app.config.theme {
         ConfigTheme::System => iced::system::theme().map(Message::SystemTheme),
@@ -514,13 +515,13 @@ fn boot() -> (App, Task<Message>) {
         if seed_translate() {
             task = Task::batch([task, translate_current_page(&mut app)]);
         }
-        // `KAMAN_BATCH` raises the whole-book dialog at boot, the same way
+        // `TARJOMAN_BATCH` raises the whole-book dialog at boot, the same way
         // [`seed_translate`] raises a worker: the modal is state, so it can be
         // opened here rather than driven from a click.
         if seed_batch() {
             task = Task::batch([task, open_batch_dialog(&mut app)]);
         }
-        // `KAMAN_SETTINGS` raises the settings dialog at boot, the same way as
+        // `TARJOMAN_SETTINGS` raises the settings dialog at boot, the same way as
         // the others. The book above is opened synchronously, so this needs no
         // task of its own.
         if seed_settings() {
@@ -530,43 +531,43 @@ fn boot() -> (App, Task<Message>) {
     (app, task)
 }
 
-/// `KAMAN_OPEN` opens a book at startup, bypassing the file picker.
+/// `TARJOMAN_OPEN` opens a book at startup, bypassing the file picker.
 ///
 /// Python had no equivalent — it always waited for the user — but it makes the
 /// window screenshotable without driving `rfd`, and it is how the book pages in
 /// `docs/` were captured. A path that does not open is ignored rather than
 /// reported: the shell is still useful with a missing book.
 fn seed_path() -> Option<PathBuf> {
-    std::env::var_os("KAMAN_OPEN")
+    std::env::var_os("TARJOMAN_OPEN")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
 }
 
-/// `KAMAN_TRANSLATE` starts the first translation along with `KAMAN_OPEN`.
+/// `TARJOMAN_TRANSLATE` starts the first translation along with `TARJOMAN_OPEN`.
 ///
 /// The busy state — the locked bars, the status line, the progress row and the
 /// cancel button — only exists while a worker runs, so capturing it needs a
 /// worker to be running when the screenshot is taken. Same reasoning as
 /// [`seed_path`]: no Qt equivalent, and it keeps the shot reproducible.
 fn seed_translate() -> bool {
-    std::env::var_os("KAMAN_TRANSLATE").is_some()
+    std::env::var_os("TARJOMAN_TRANSLATE").is_some()
 }
 
-/// `KAMAN_BATCH` opens the whole-book dialog along with `KAMAN_OPEN`.
+/// `TARJOMAN_BATCH` opens the whole-book dialog along with `TARJOMAN_OPEN`.
 ///
 /// Same reasoning as [`seed_translate`]: the dialog is the only part of a
 /// whole-book run that a screenshot can show without a running engine, and the
 /// form's state is what the shot is of.
 fn seed_batch() -> bool {
-    std::env::var_os("KAMAN_BATCH").is_some()
+    std::env::var_os("TARJOMAN_BATCH").is_some()
 }
 
-/// `KAMAN_SETTINGS` opens the settings dialog along with `KAMAN_OPEN`.
+/// `TARJOMAN_SETTINGS` opens the settings dialog along with `TARJOMAN_OPEN`.
 ///
 /// Same reasoning as [`seed_batch`]: the dialog is modal state, and a shot of
 /// it is the only way to check the layout without driving `btn_settings`.
 fn seed_settings() -> bool {
-    std::env::var_os("KAMAN_SETTINGS").is_some()
+    std::env::var_os("TARJOMAN_SETTINGS").is_some()
 }
 
 /// Python's `_apply_direction`: switch the job to the new direction (which
@@ -1043,7 +1044,7 @@ fn translate_current_page(app: &mut App) -> Task<Message> {
     if app.busy || app.book.is_none() {
         return Task::none();
     }
-    if let Some(problem) = kaman_core::config::validate_config(&app.config) {
+    if let Some(problem) = tarjoman_core::config::validate_config(&app.config) {
         // Python warned and opened the settings dialog (L5731): the dialog is
         // where the missing key or base URL gets fixed, so the warning alone is
         // not enough to act on.
@@ -1111,7 +1112,7 @@ fn on_page_translated(app: &mut App, translated: Translated) -> Task<Message> {
 /// `txt_output.setText(message)` — the message has the last word, so it is
 /// written *after* `refresh`, which would otherwise put the stored
 /// translation back on the panel.
-fn on_page_failed(app: &mut App, err: kaman_core::Error) -> Task<Message> {
+fn on_page_failed(app: &mut App, err: tarjoman_core::Error) -> Task<Message> {
     app.busy = false;
     app.cancel = None;
     app.status = Some(strings::s("page_failed"));
@@ -1191,7 +1192,7 @@ fn open_batch_dialog(app: &mut App) -> Task<Message> {
     // Python validated *before* the dialog (L5831): with no key there is
     // nothing to run, so the settings dialog opens instead of a form whose
     // start button could only fail.
-    if let Some(problem) = kaman_core::config::validate_config(&app.config) {
+    if let Some(problem) = tarjoman_core::config::validate_config(&app.config) {
         app.status = Some(problem);
         return open_settings(app);
     }
@@ -1283,11 +1284,11 @@ fn start_batch(app: &mut App) -> Task<Message> {
 /// without being asked. Python's `end` argument is inclusive of the last page
 /// while the port's is exclusive, so `end + 1` reproduces `[start, end]`.
 fn cost_body(app: &App, book: &Book, pending: &PendingBatch) -> Option<String> {
-    if app.config.provider != kaman_core::config::Provider::Anthropic {
+    if app.config.provider != tarjoman_core::config::Provider::Anthropic {
         return None;
     }
-    let estimate = kaman_core::engines::estimate_anthropic_cost_for_pages(
-        &kaman_core::engines::cost::PdfCostDoc::new(&book.doc),
+    let estimate = tarjoman_core::engines::estimate_anthropic_cost_for_pages(
+        &tarjoman_core::engines::cost::PdfCostDoc::new(&book.doc),
         &app.config.model,
         pending.start.max(0) as usize,
         // L5855 passes `end`, which Python reads as inclusive.
@@ -1412,8 +1413,8 @@ fn batch_header(app: &App, book: &Book, job: &BatchJob) -> String {
         ],
     );
     let fast = matches!(
-        kaman_core::verify::quality_mode_of(Some(&app.config.quality_mode)),
-        kaman_core::QualityMode::Fast
+        tarjoman_core::verify::quality_mode_of(Some(&app.config.quality_mode)),
+        tarjoman_core::QualityMode::Fast
     );
     header.push_str(&strings::s(if fast {
         "quality_fast_on"
@@ -1650,7 +1651,7 @@ fn write_page(
     path: &Path,
     direction: &str,
 ) -> Task<Message> {
-    match kaman_core::export::export_page_text(text, source, page, path, direction) {
+    match tarjoman_core::export::export_page_text(text, source, page, path, direction) {
         Ok(()) => notice(
             app,
             "save_title",
@@ -1695,7 +1696,7 @@ fn write_markdown(app: &mut App, source: &str, path: &Path, direction: &str) -> 
     let outcome = app
         .book
         .as_ref()
-        .map(|book| kaman_core::export::export_markdown(&book.job, source, path, direction));
+        .map(|book| tarjoman_core::export::export_markdown(&book.job, source, path, direction));
     match outcome {
         Some(Ok(())) => notice(
             app,
@@ -1743,7 +1744,7 @@ fn save_book_html(app: &mut App) -> Task<Message> {
 /// The write half of [`save_book_html`], with the dialog already answered.
 fn write_html(app: &mut App, source: &str, out_dir: &Path, direction: &str) -> Task<Message> {
     let outcome = app.book.as_ref().map(|book| {
-        kaman_core::export::export_html(&book.job, &book.doc, source, out_dir, direction)
+        tarjoman_core::export::export_html(&book.job, &book.doc, source, out_dir, direction)
     });
     match outcome {
         Some(Ok(path)) => notice(
@@ -1930,7 +1931,7 @@ fn apply_saved_config(app: &mut App, fresh: Config) -> Task<Message> {
     app.config = fresh.clone();
     if fresh.ui_lang != strings::ui_lang() {
         strings::set_ui_lang(fresh.ui_lang);
-        kaman_core::i18n::set_language(fresh.ui_lang);
+        tarjoman_core::i18n::set_language(fresh.ui_lang);
         app.refresh();
         app.status = Some(strings::s("lang_changed_note"));
     }
@@ -1954,7 +1955,7 @@ fn reset_settings(app: &mut App) -> Task<Message> {
     let has_job = dialog.has_job;
     let structure = app.book.as_ref().and_then(|book| book.structure());
 
-    let fresh = kaman_core::config::reset_settings(&collected);
+    let fresh = tarjoman_core::config::reset_settings(&collected);
     let _ = fresh.save();
     let task = apply_saved_config(app, fresh.clone());
 
@@ -1990,7 +1991,7 @@ fn start_test_connection(app: &mut App) -> Task<Message> {
     let config = dialog.collect();
     // Python validated the *collected form* (L3936) and put the problem on the
     // dialog's own status line, not the shell's.
-    if let Some(problem) = kaman_core::config::validate_config(&config) {
+    if let Some(problem) = tarjoman_core::config::validate_config(&config) {
         if let Some(dialog) = app.settings.as_mut() {
             dialog.status = Some(format!("❌ {problem}"));
         }
@@ -2038,7 +2039,7 @@ fn start_test_connection(app: &mut App) -> Task<Message> {
         move || {
             let cancel_w = Arc::clone(&cancel);
             let deadline = started + Duration::from_secs(TEST_TIMEOUT_S);
-            let outcome = (|| -> Result<(bool, String), kaman_core::Error> {
+            let outcome = (|| -> Result<(bool, String), tarjoman_core::Error> {
                 let mut engine = make_engine(&config, None)?;
                 // The action borrows `cancel_w` and `deadline` (a `&Arc` and an
                 // `Instant` are both `Copy`), clones the flag *per attempt* so
@@ -2060,7 +2061,7 @@ fn start_test_connection(app: &mut App) -> Task<Message> {
                 Ok((ok, message)) => (ok, message),
                 // `Error::Cancelled` covers both of Python's poll-loop
                 // outcomes; the cancel flag tells them apart (L3957).
-                Err(kaman_core::Error::Cancelled) => {
+                Err(tarjoman_core::Error::Cancelled) => {
                     if cancel_w.load(Ordering::Relaxed) {
                         (false, strings::s("test_cancelled"))
                     } else {
@@ -2106,7 +2107,7 @@ fn start_ai_structure_pass(app: &mut App) -> Task<Message> {
     if app.ai_structure.is_some() || app.book.is_none() {
         return Task::none();
     }
-    if kaman_core::config::validate_config(&app.config).is_some() {
+    if tarjoman_core::config::validate_config(&app.config).is_some() {
         return Task::none();
     }
     // The sample and the existing structure are read here, on the calling
@@ -2149,18 +2150,18 @@ fn ai_structure_run(
     config: &Config,
     sample: &str,
     local: Option<&Value>,
-) -> Option<kaman_core::structure::AiStructure> {
+) -> Option<tarjoman_core::structure::AiStructure> {
     let mut engine = make_engine(config, None).ok()?;
-    let local_shape = local.map(kaman_core::context::structure_shape);
+    let local_shape = local.map(tarjoman_core::context::structure_shape);
     // A named binding, as `page_translation` uses: the parameter and return
     // types are annotated so the compiler can infer the closure before the
     // `&mut dyn FnMut` coercion. `generate` is rebuilt per attempt because
     // `ai_structure_pass` *moves* it and a location retry runs the action
     // again.
-    let mut action = |e: &mut Box<dyn Engine>| -> Result<_, kaman_core::Error> {
+    let mut action = |e: &mut Box<dyn Engine>| -> Result<_, tarjoman_core::Error> {
         let mut generate =
             |prompt: &str, system: &str| e.generate(prompt, Some(system), None, false, None);
-        Ok(kaman_core::structure::ai_structure_pass(
+        Ok(tarjoman_core::structure::ai_structure_pass(
             &mut generate,
             sample,
             local_shape.as_ref(),
@@ -2182,7 +2183,7 @@ fn ai_structure_run(
 fn on_ai_structure_done(
     app: &mut App,
     path: PathBuf,
-    structure: kaman_core::structure::AiStructure,
+    structure: tarjoman_core::structure::AiStructure,
 ) -> Task<Message> {
     app.ai_structure = None;
     let mut value = book::structure_to_value(&structure.shape);
@@ -2222,8 +2223,8 @@ fn get_key(app: &mut App) -> Task<Message> {
         return Task::none();
     };
     let collected = dialog.collect();
-    let url = kaman_core::config::key_page_url_for(&collected);
-    if !kaman_core::config::is_valid_key_page_url(&url) {
+    let url = tarjoman_core::config::key_page_url_for(&collected);
+    if !tarjoman_core::config::is_valid_key_page_url(&url) {
         if let Some(dialog) = app.settings.as_mut() {
             dialog.status = Some(strings::s("get_key_bad_url"));
         }
@@ -2240,7 +2241,7 @@ fn get_key(app: &mut App) -> Task<Message> {
 /// folder rather than a page. A missing folder is created, because the button is
 /// the way to find it after a first run wrote nothing there.
 fn open_data_folder() {
-    let dir = kaman_core::config::config_dir();
+    let dir = tarjoman_core::config::config_dir();
     let _ = std::fs::create_dir_all(&dir);
     open_in_browser(&dir.to_string_lossy());
 }
@@ -2266,7 +2267,7 @@ fn main() -> iced::Result {
     // first frame still lands in `crash.log` (slice 8).
     crash::install(&Paths::default_paths());
     iced::application(boot, update, guarded_view)
-        .title(|_: &App| format!("kaman ai translator v{}", env!("CARGO_PKG_VERSION")))
+        .title(|_: &App| format!("tarjoman v{}", env!("CARGO_PKG_VERSION")))
         .theme(|app: &App| app.iced_theme())
         .subscription(|_app: &App| iced::system::theme_changes().map(Message::SystemTheme))
         .font(include_bytes!("../assets/fonts/Vazirmatn-Regular.ttf"))
@@ -2312,7 +2313,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let paths = Paths::temp();
-        kaman_core::config::set_config_base(Some(paths.base().to_path_buf()));
+        tarjoman_core::config::set_config_base(Some(paths.base().to_path_buf()));
         (guard, paths)
     }
 
@@ -2322,7 +2323,7 @@ mod tests {
     #[test]
     fn the_two_language_combos_never_hold_the_same_language() {
         // `apply_direction` saves, and `test_mode()` cannot see `cfg!(test)`
-        // from inside kaman-core, so pin the config base here or the run
+        // from inside tarjoman-core, so pin the config base here or the run
         // writes over the owner's real config.json.
         let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config {
@@ -2503,7 +2504,7 @@ mod tests {
         // A failure puts its message in the panel instead.
         let _ = update(
             &mut app,
-            Message::Translated(Err(kaman_core::Error::msg("boom"))),
+            Message::Translated(Err(tarjoman_core::Error::msg("boom"))),
         );
         assert_eq!(app.translation, "boom");
         assert_eq!(
@@ -2621,7 +2622,7 @@ mod tests {
 
         let _ = update(
             &mut app,
-            Message::WorkerEvent(WorkerEvent::Done(Err(kaman_core::Error::Cancelled))),
+            Message::WorkerEvent(WorkerEvent::Done(Err(tarjoman_core::Error::Cancelled))),
         );
         assert_eq!(app.translation, "\u{62a}\u{631}\u{62c}\u{645}\u{647}");
         assert!(!app.busy);
@@ -2936,7 +2937,7 @@ mod tests {
         let dialog = app.settings.as_ref().expect("the dialog is up");
         assert_eq!(dialog.tab, SettingsTab::General);
         assert!(dialog.has_job);
-        assert_eq!(dialog.cfg.provider, kaman_core::config::Provider::Gemini);
+        assert_eq!(dialog.cfg.provider, tarjoman_core::config::Provider::Gemini);
         assert!(dialog.headings.text().is_empty(), "no structure stored yet");
         assert!(!dialog.confirm_reset);
 
@@ -2960,7 +2961,7 @@ mod tests {
         app.paths = paths.clone();
         // A saved config, so the dialog opened below starts on the gateway.
         let config = Config {
-            provider: kaman_core::config::Provider::Anthropic,
+            provider: tarjoman_core::config::Provider::Anthropic,
             base_url: "https://gateway.example/v1".to_string(),
             api_key: "sk-test".to_string(),
             anthropic_base_mode: "custom".to_string(),
@@ -2970,7 +2971,7 @@ mod tests {
 
         let _ = update(&mut app, Message::Settings);
         let dialog = app.settings.as_ref().expect("up");
-        if cfg!(debug_assertions) && std::env::var("KAMAN_DBG").is_ok() {
+        if cfg!(debug_assertions) && std::env::var("TARJOMAN_DBG").is_ok() {
             eprintln!(
                 "DBG base={:?} paths={:?} loaded={:?}",
                 app.paths.base(),
@@ -2978,7 +2979,10 @@ mod tests {
                 dialog.cfg.provider
             );
         }
-        assert_eq!(dialog.cfg.provider, kaman_core::config::Provider::Anthropic);
+        assert_eq!(
+            dialog.cfg.provider,
+            tarjoman_core::config::Provider::Anthropic
+        );
         // `open` seeds the memory from the field *after* the provider switch,
         // so a stored custom gateway is already remembered.
         assert_eq!(dialog.anthropic_custom_url, "https://gateway.example/v1");
@@ -2986,7 +2990,7 @@ mod tests {
         // Away to Gemini: the memory survives, and Gemini's own fields take over.
         let _ = update(
             &mut app,
-            Message::SettingsProvider(kaman_core::config::Provider::Gemini),
+            Message::SettingsProvider(tarjoman_core::config::Provider::Gemini),
         );
         let dialog = app.settings.as_ref().expect("up");
         assert_eq!(dialog.anthropic_custom_url, "https://gateway.example/v1");
@@ -2998,7 +3002,7 @@ mod tests {
         // Back to Anthropic on "custom": the remembered gateway is restored.
         let _ = update(
             &mut app,
-            Message::SettingsProvider(kaman_core::config::Provider::Anthropic),
+            Message::SettingsProvider(tarjoman_core::config::Provider::Anthropic),
         );
         let _ = update(
             &mut app,
@@ -3017,15 +3021,15 @@ mod tests {
         );
         assert_eq!(
             app.settings.as_ref().expect("up").cfg.base_url,
-            kaman_core::config::ANTHROPIC_API_BASE_URL
+            tarjoman_core::config::ANTHROPIC_API_BASE_URL
         );
         let _ = update(
             &mut app,
-            Message::SettingsProvider(kaman_core::config::Provider::OpenAi),
+            Message::SettingsProvider(tarjoman_core::config::Provider::OpenAi),
         );
         assert_eq!(
             app.settings.as_ref().expect("up").cfg.base_url,
-            kaman_core::config::OPENAI_LOOPBACK_BASE_URL,
+            tarjoman_core::config::OPENAI_LOOPBACK_BASE_URL,
             "the OpenAI slot's address, not Anthropic's"
         );
     }
@@ -3047,7 +3051,7 @@ mod tests {
         let seeded = app.settings.as_ref().expect("up").cfg.clone();
         let _ = update(
             &mut app,
-            Message::SettingsProvider(kaman_core::config::Provider::OpenAi),
+            Message::SettingsProvider(tarjoman_core::config::Provider::OpenAi),
         );
         let _ = update(&mut app, Message::SettingsModel("gpt-test".to_string()));
         let _ = update(
@@ -3076,7 +3080,7 @@ mod tests {
         // it there — so reading it back here keeps this test off the
         // process-global config base, which a parallel test may repoint.
         let saved = app.config.clone();
-        assert_eq!(saved.provider, kaman_core::config::Provider::OpenAi);
+        assert_eq!(saved.provider, tarjoman_core::config::Provider::OpenAi);
         assert_eq!(saved.model, "gpt-test");
         assert_eq!(saved.api_key, "sk-saved", "the key is trimmed on save");
         assert!(saved.structure_editor);
@@ -3119,10 +3123,10 @@ mod tests {
         // keeps what it cannot derive. Read from `app.config` rather than the
         // disk, for the reason given in the save test above.
         let saved = app.config.clone();
-        assert_eq!(saved.provider, kaman_core::config::Provider::Gemini);
+        assert_eq!(saved.provider, tarjoman_core::config::Provider::Gemini);
         assert_eq!(
             saved.quality_mode,
-            kaman_core::types::QualityMode::Max.as_str()
+            tarjoman_core::types::QualityMode::Max.as_str()
         );
     }
 
@@ -3151,7 +3155,7 @@ mod tests {
         assert_eq!(
             app.status.as_deref(),
             Some(
-                kaman_core::config::validate_config(&app.config)
+                tarjoman_core::config::validate_config(&app.config)
                     .unwrap()
                     .as_str()
             )
@@ -3213,8 +3217,8 @@ mod tests {
             &mut app,
             Message::AiStructureDone {
                 path: path.clone(),
-                structure: kaman_core::structure::AiStructure {
-                    shape: kaman_core::context::StructureShape::default(),
+                structure: tarjoman_core::structure::AiStructure {
+                    shape: tarjoman_core::context::StructureShape::default(),
                     ai: true,
                 },
             },
@@ -3424,7 +3428,7 @@ mod tests {
             WorkerEvent::Done(Ok(translated)) => assert_eq!(translated.text, "ترجمه"),
             other => panic!("{other:?}"),
         }
-        let outcome: WorkerOutcome = Ok(Err(kaman_core::Error::msg("quota")));
+        let outcome: WorkerOutcome = Ok(Err(tarjoman_core::Error::msg("quota")));
         match single_worker_done(outcome) {
             WorkerEvent::Done(Err(err)) => assert_eq!(err.message(), "quota"),
             other => panic!("{other:?}"),
@@ -3447,6 +3451,6 @@ mod tests {
         // Neither send panics: `unbounded_send` reports the dropped receiver as
         // an `Err`, and `WorkerHandles::send` swallows it.
         handles.send(WorkerEvent::Status("page 1".to_string()));
-        handles.send(WorkerEvent::Done(Err(kaman_core::Error::msg("late"))));
+        handles.send(WorkerEvent::Done(Err(tarjoman_core::Error::msg("late"))));
     }
 }

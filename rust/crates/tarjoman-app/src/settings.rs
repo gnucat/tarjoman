@@ -30,9 +30,9 @@ use std::sync::atomic::Ordering;
 
 use crate::strings::s;
 use crate::{App, Message};
-use kaman_core::config::{self, Config, Provider, Theme as ConfigTheme, ANTHROPIC_API_BASE_URL};
-use kaman_core::types::{Lang, QualityMode};
 use serde_json::Value;
+use tarjoman_core::config::{self, Config, Provider, Theme as ConfigTheme, ANTHROPIC_API_BASE_URL};
+use tarjoman_core::types::{Lang, QualityMode};
 
 use iced::widget::text_editor::Content as EditorContent;
 use iced::widget::tooltip::Position as TooltipPosition;

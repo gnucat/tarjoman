@@ -1,6 +1,6 @@
 [package]
-name = "kaman-app"
-description = "Kaman AI Translator GUI — the iced port of translator_app_v3.py"
+name = "tarjoman-app"
+description = "Tarjoman GUI — the iced port of translator_app_v3.py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,15 +9,16 @@ license.workspace = true
 # Arabic *contextual shaping* and bidi? One window, one paragraph, no core
 # dependency yet — the answer decides M3, not the other way round.
 [[bin]]
-name = "kaman-app"
+name = "tarjoman"
 path = "src/main.rs"
 
 [dependencies]
 iced = { workspace = true }
 iced_core = { workspace = true }
-kaman-core = { workspace = true }
-# The crash guard stamps crash.log with *local* time. kaman-core already pulls
-# chrono for its Windows secrets log, so this links no new crate into the tree.
+tarjoman-core = { workspace = true }
+# The crash guard stamps crash.log with *local* time. tarjoman-core already
+# pulls chrono for its Windows secrets log, so this links no new crate into the
+# tree.
 chrono = { workspace = true }
 # `Book::structure()` hands back the job's stored analysis, which is a
 # `serde_json::Value` — the type `JobStore` already speaks.

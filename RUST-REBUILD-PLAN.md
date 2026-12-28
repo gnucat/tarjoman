@@ -1,12 +1,20 @@
-# Kaman AI Translator — Rust Rebuild Plan
+# Tarjoman — Rust Rebuild Plan
 
 Rebuild the Python/PyQt6 codebase (~17.4k LOC source, ~13.7k LOC tests) in Rust,
 **excluding the Aether/Psiphon "secure connection" tunnel subsystem**
 (the thing `scripts/fetch_aether.py` fetches and `tunnel.py` runs).
 
-Status: **Phase 1 in progress** — `kaman-core` is ~95% ported (20 top-level
+**Rebranded to Tarjoman** after M3: the crates are `tarjoman-core` /
+`tarjoman-app` / `tarjoman-cli`, the binary is `tarjoman`, `APP_NAME` is
+`tarjoman` (so the config folder is `%APPDATA%\tarjoman\` and
+`~/.config/tarjoman/`), and the env vars are `TARJOMAN_*` — with
+`KAMAN_CONFIG_DIR` still honoured as a fallback. The Python tree keeps its old
+names until it is retired (§5, M5). Two data-compatibility costs of the rename
+are recorded in D4 and §9.3.
+
+Status: **Phase 1 in progress** — `tarjoman-core` is ~95% ported (20 top-level
 modules + the `engines` and `extract` slices, 28 files, 27,692 LOC, 404 tests
-green). The **iced spike is done and passed**: `kaman-app` renders Persian with
+green). The **iced spike is done and passed**: `tarjoman-app` renders Persian with
 full Arabic contextual shaping and bidi (6.0 MB stripped release binary), so D1
 is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 are
 **resolved**; the open questions in §8 are answered. What remains is listed in
@@ -20,8 +28,8 @@ is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 a
 
 | Python | LOC | Role | Rust target |
 |---|---|---|---|
-| `kaman_core.py` | 6,233 | Qt-free core: config, DPAPI secrets, i18n message tables, 12 directions/prompts, chunking, context control, structure analysis, engines (Gemini / OpenAI-compatible / Anthropic), QC pipeline, output cleanup, page pipeline, PDF/EPUB extraction, glossary, JobStore, book export | `crates/kaman-core` (lib) |
-| `translator_app_v3.py` | 6,344 | PyQt6 shell: main window, settings dialog (4 tabs), batch dialog, workers (QThread), theme/RTL, crash guard, cursor contract, connection pill, export UI | `crates/kaman-app` (bin) |
+| `kaman_core.py` | 6,233 | Qt-free core: config, DPAPI secrets, i18n message tables, 12 directions/prompts, chunking, context control, structure analysis, engines (Gemini / OpenAI-compatible / Anthropic), QC pipeline, output cleanup, page pipeline, PDF/EPUB extraction, glossary, JobStore, book export | `crates/tarjoman-core` (lib) |
+| `translator_app_v3.py` | 6,344 | PyQt6 shell: main window, settings dialog (4 tabs), batch dialog, workers (QThread), theme/RTL, crash guard, cursor contract, connection pill, export UI | `crates/tarjoman-app` (bin) |
 | `tests/*.py` | ~13,700 | ~50 standalone `check()`-style test scripts (no pytest) | `cargo test` (unit + integration) |
 | docs / README / CHANGELOG / .iss / icon | — | User docs, installer, icon | Adapted (drop tunnel sections) |
 
@@ -68,22 +76,22 @@ Keep the existing **core / shell split** — `kaman_core.py` is already Qt-free,
 which is exactly the seam that makes this rebuild tractable.
 
 ```
-kaman-ai-translator/
+tarjoman/
 ├── RUST-REBUILD-PLAN.md        this file
-├── kaman_core.py               Python tree — stays until parity (§5, M5)
+├── kaman_core.py                Python tree — stays until parity (§5, M5)
 ├── translator_app_v3.py
 ├── kaman-ai-translator.iss
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
     ├── scripts/
-    │   ├── gen_ui_strings.py    233  generates kaman-app's UI string table
+    │   ├── gen_ui_strings.py    233  generates tarjoman-app's UI string table
     │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
     │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png,
     │                           m3-worker-{rtl,ltr}.png, m3-batch-{rtl,ltr}.png,
     │                           m3-settings-{ltr,rtl}.png, m3-testconn-{ltr,rtl}.png
     └── crates/
-        ├── kaman-core/         (lib — NO GUI deps; 27,729 LOC, 405 tests)
+        ├── tarjoman-core/         (lib — NO GUI deps; 27,729 LOC, 405 tests)
         │   └── src/
         │       ├── lib.rs               19 `pub mod` + re-exports
         │       ├── types.rs       284  Lang, QualityMode, PageRoute
@@ -122,7 +130,7 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–8 done — the app
+        ├── tarjoman-app/              ← M3, slices 1–8 done — the app
         │   ├── src/main.rs   3,452  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
         │   │                    thread and its event stream, cancel, status hide,
@@ -157,10 +165,10 @@ kaman-ai-translator/
         │   │                    the modal Stack, the save menu button (init_ui)
         │   ├── src/strings.rs  832  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
-        └── kaman-cli/              ← M4, src/ is EMPTY
+        └── tarjoman-cli/              ← M4, src/ is EMPTY
 ```
 
-**Concurrency model (locked):** `kaman-core` stays **synchronous** — blocking
+**Concurrency model (locked):** `tarjoman-core` stays **synchronous** — blocking
 `reqwest`, std threads. The GUI owns worker threads. Parallel sections are capped
 at `config::MAX_PARALLEL_REQUESTS` (3) by the caller, mirroring Python's
 `BoundedSemaphore(3)`. No async runtime, no tokio. This keeps the core 100%
@@ -228,7 +236,7 @@ async runtime. Environment check for the three targets: `gtk+-3.0`, `x11`,
 (which is what rules Tauri out). Only `x86_64-unknown-linux-gnu` is installed
 here, so the Mac and Windows legs are untested until M5.
 
-**The spike ran, and it passed.** `crates/kaman-app` is a real window now
+**The spike ran, and it passed.** `crates/tarjoman-app` is a real window now
 (`src/main.rs`, 81 LOC; screenshot in `rust/docs/iced-spike.png`): a Persian
 paragraph plus a mixed-script line, with a button toggling `Shaping::Advanced`
 against `Shaping::Basic` so the difference is visible on screen rather than
@@ -245,7 +253,7 @@ Three facts the spike cost, recorded so M3 does not rediscover them:
   Fira Sans under the `fira-sans` feature), so an Arabic-script UI renders
   tofu unless the app *bundles* its font: `Application::font(bytes)` loads it
   and `.default_font(Font::with_name("Vazirmatn"))` selects it. Vazirmatn
-  (OFL) is bundled in `crates/kaman-app/assets/fonts/` — one answer for all
+  (OFL) is bundled in `crates/tarjoman-app/assets/fonts/` — one answer for all
   three platforms, where the installed fonts differ.
 - **`Shaping` is not at iced's root** (E0432): it lives in
   `iced_core::widget::text` and is reachable as `iced::widget::text::Shaping`.
@@ -265,6 +273,12 @@ not the renderer's.
 `%APPDATA%\kaman-ai-translator\config.json` + `jobs/`; match the stored
 `dpapi:` / `b64:` prefixes so a Python-written key decrypts here. `config.json`
 is set aside as `.corrupt.bak` rather than lost when unparseable.
+*Rebranded since:* `APP_NAME` is now `tarjoman`, so the config folder moved to
+`%APPDATA%\tarjoman\` and a Python-written config is no longer picked up
+automatically — `TARJOMAN_CONFIG_DIR` (or the still-honoured
+`KAMAN_CONFIG_DIR`) points the app at the old folder. The DPAPI entropy also
+changed (`tarjoman|dpapi|v3`), so a Windows key the Python app encrypted no
+longer decrypts; the base64 path is unaffected.
 **D5 — Platform: Windows-only target**, but it must build and test on Linux now,
 so DPAPI is `cfg(windows)` and the base64 path is what CI exercises.
 **D6 — Repo placement: `rust/` workspace inside this repo.** The Python tree
@@ -366,11 +380,11 @@ What M1 leaves it to consume, so it is written against a known surface:
 0.14's `cosmic-text` **does** Arabic/Persian contextual shaping and bidi on this
 toolchain, verified visually on Linux/X11 (`rust/docs/iced-spike.png`). The API
 traps, the bundled-font decision and the release-binary size live in §4 D1.
-`kaman-app` is no longer empty: an 81-LOC window plus two Vazirmatn faces.
+`tarjoman-app` is no longer empty: an 81-LOC window plus two Vazirmatn faces.
 That spike window has since been replaced by the M3 slice-1 shell (§5); the
 findings above are what the shell is built on.
 
-**M3 — `kaman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines. **The
+**M3 — `tarjoman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines. **The
 weakest testability area** (§6). **All eight slices are done.** Slice order,
 and where each stands:
 
@@ -385,7 +399,7 @@ and where each stands:
 | 7 | Export UI, reviewed marks | ✅ **done** |
 | 8 | Worker lifecycle, crash guard, close semantics | ✅ **done** |
 
-**Slice 1 — done.** `kaman-app` now holds `main.rs` (272), `view.rs` (274) and
+**Slice 1 — done.** `tarjoman-app` now holds `main.rs` (272), `view.rs` (274) and
 the generated `strings.rs` (790), plus `rust/scripts/gen_ui_strings.py` (187)
 which produces that table from Python's `STRINGS`, minus the tunnel keys (§1.2).
 What is ported: the header / nav / language / review bars and the source–
@@ -404,7 +418,7 @@ RTL mirrored, Persian-Indic digits, light; `ui_lang=en, theme=dark,
 direction=fa2en` → LTR, ASCII digits, dark, page column left; `ui_lang=ar,
 theme=light, direction=en2ar` → RTL, Arabic-Indic digits, Arabic strings.
 
-**Slice 2 — done.** `kaman-app` gained `book.rs` (672): `Book` (owns a
+**Slice 2 — done.** `tarjoman-app` gained `book.rs` (672): `Book` (owns a
 `PdfDoc`, the page cursor, the `JobStore`, structure and stats), `PageJob` +
 `page_translation` (the worker: re-opens the document on its own thread because
 `mupdf::Document` is not `Send` — the Rust analogue of Python's `view_doc`), and
@@ -468,7 +482,7 @@ rather than from the panel text, which is what `refresh_current_page` (L5590)
 consults — and that fixes `chk_reviewed` too, since Python disables both in the
 same `else` branch. See §9.4 lesson 18.
 
-**Slice 4 — done.** `kaman-app` gained `batch.rs` (871) and `dialogs.rs`
+**Slice 4 — done.** `tarjoman-app` gained `batch.rs` (871) and `dialogs.rs`
 (509). `batch.rs` is the `BatchWorker` port: `BatchState` — the run's handles,
 the params a quota stop keeps for a relaunch, `paused`, live-follow, the
 started/done page lists, the last `(done, total)` fraction, the open dialog and
@@ -521,7 +535,7 @@ Two things slice 1 deliberately left open, both recorded in §9.3: the
 paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
 has no iced `dropdown` equivalent yet.
 
-**Slice 5 — done.** `kaman-app` gained `settings.rs` (1,115): the settings
+**Slice 5 — done.** `tarjoman-app` gained `settings.rs` (1,115): the settings
 window, the port of `SettingsDialog` (L2640). `SettingsTab {General, Keys,
 Advanced}`; `SettingsDialog` carries the form (`cfg`, the masked key, the
 dialog's own status line, the reset confirmation, the three advanced
@@ -643,7 +657,7 @@ behind. `TEST_TIMEOUT_S` is 120 (L2072): Python's poll loop gave up at that many
 seconds, and here the engine's `should_continue` does the same, so the cap is
 the engine's rather than a loop's.
 
-**The deep AI structure pass is wired, not written.** `kaman_core::structure::
+**The deep AI structure pass is wired, not written.** `tarjoman_core::structure::
 ai_structure_pass` and `AiStructure` have been in the core since Phase 1; what
 was missing was the app's `start_ai_structure_pass` (L5494). Its five guards are
 Python's (L5495) — no pass while one is in flight, no book, an invalid config, a
@@ -656,7 +670,7 @@ Book` arm and `start_batch`, the latter gated on the form's structure box *and*
 `config.structure_ai`.
 
 **Two seams make the pass type-check.** `structure_shape` went `pub` in
-`kaman-core`'s `context.rs` so the app can read the job's stored `Value` into the
+`tarjoman-core`'s `context.rs` so the app can read the job's stored `Value` into the
 typed `StructureShape` the pass merges *into* — the job stores a `Value`, the
 pass takes a shape. And `book::structure_to_value` went `pub(crate)` for the
 reverse direction. Neither round-trips every key: the shape carries `toc`,
@@ -711,11 +725,11 @@ button's validation branch, the AI pass marking its job and skipping a marked
 book, the quota notice being dismissible) and three in `book.rs` (the 8-page
 sample cap, `structure_auto` gating the local analysis, and
 `location_retry` running the action once and again only on that error) — plus
-one in `kaman-core`'s `context.rs` (`structure_shape` reading the six fields and
+one in `tarjoman-core`'s `context.rs` (`structure_shape` reading the six fields and
 tolerating junk). Core is **405**.
 
 **Slice 7 — done.** The export UI, and the last of the three save actions. Two
-pieces, only one of which needed building: `kaman-app` gained `save_menu.rs`
+pieces, only one of which needed building: `tarjoman-app` gained `save_menu.rs`
 (355), and `main.rs` (3,310) grew `App::save_menu`, two messages and their arms,
 and eight free functions. `view.rs` (653) replaced the `btn_save` placeholder
 with the menu button. `extract/pdf.rs` (869) gained `page_jpeg_at` and the
@@ -792,7 +806,7 @@ right-titled notice) — plus the `book.rs` JPEG test above. Core is unchanged a
 **405**.
 
 **Slice 8 — done.** The crash guard, the worker's panic path, and close
-semantics — the last M3 slice. `kaman-app` gained `crash.rs` (222); `main.rs`
+semantics — the last M3 slice. `tarjoman-app` gained `crash.rs` (222); `main.rs`
 (3,452) grew `catch_slot`, `guarded_view`, `WorkerOutcome` /
 `single_worker_done`, the two worker bodies' `catch_unwind`, and the six new
 tests' worth of guard wiring; `Cargo.toml` gained `chrono` (workspace, already
@@ -853,11 +867,12 @@ panic actually carries) and three in `main.rs` (the unwinding slot is caught,
 the panicking worker still reports its failure, and the late report is quiet).
 Core is unchanged at **405**.
 
-**M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
+**M4 — `tarjoman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
 
 **M5 — Packaging, CI, docs, parity.**
-- Adapt `kaman-ai-translator.iss` (Inno Setup); drop vendor Aether files.
+- Adapt `kaman-ai-translator.iss` (Inno Setup) to the `tarjoman` name and
+  binary; drop vendor Aether files.
 - GitHub Actions on `windows-latest`: `cargo test` + `cargo build --release` +
   installer. The repo currently has no CI.
 - Strip tunnel sections from README / docs / CHANGELOG / THIRD_PARTY_NOTICES;
@@ -991,7 +1006,7 @@ replaces all — that bug surfaced as `**Chapter One**` → `Chapter One**`.
   will not render. Python had the same shape (a PyMuPDF pixmap could fail), but
   there the failure was visible on the page object.
 - **The spike bundles one used font face.** `Vazirmatn-Bold.ttf` sits in
-  `crates/kaman-app/assets/fonts/` unused; M3 needs it for headings. Whether a
+  `crates/tarjoman-app/assets/fonts/` unused; M3 needs it for headings. Whether a
   second family (e.g. a naskh for quotations) is wanted is an open question,
   not a gap yet.
 - **iced's default text alignment is left and its default theme is light** —
@@ -1197,6 +1212,30 @@ rather than hidden:
   killed the program). Left as-is deliberately: adding a third catch shape for
   one caller is not worth the indirection, and the crash log still records it.
 
+Gaps opened by the Tarjoman rebrand (after M3 slice 8), recorded rather than
+hidden:
+
+- **A Python-written config is no longer picked up.** `APP_NAME` moved from
+  `kaman-ai-translator` to `tarjoman`, so the app reads
+  `%APPDATA%\tarjoman\config.json` (Windows) or `~/.config/tarjoman/` (Linux)
+  where the Python app wrote to `…\kaman-ai-translator\`. The *shape* is still
+  identical — same prefixes, same profiles, same atomic write — so pointing
+  `TARJOMAN_CONFIG_DIR` (or the still-honoured `KAMAN_CONFIG_DIR`) at the old
+  folder works; nothing migrates on its own. Whether to copy or symlink the
+  folder once is an M5 packaging question, not a code one.
+- **A Python-encrypted Windows key no longer decrypts.** `DPAPI_ENTROPY` is
+  `tarjoman|dpapi|v3` where Python's was `kaman-ai-translator|dpapi|v3`, and
+  DPAPI mixes the entropy into the blob. The base64 path ignores entropy, so
+  the Linux leg — the one CI exercises — is unaffected. Re-entering the key on
+  Windows fixes it; nothing reads the old entropy.
+- **`KAMAN_CONFIG_DIR` is kept as a fallback**, checked after
+  `TARJOMAN_CONFIG_DIR`, so a user who already exports the old variable keeps
+  pointing the app at the same folder. Every other env var
+  (`TARJOMAN_OPEN`, `TARJOMAN_TRANSLATE`, `TARJOMAN_BATCH`,
+  `TARJOMAN_SETTINGS`, `TARJOMAN_DBG`, `TARJOMAN_ASSETS`,
+  `TARJOMAN_TEST_MODE`) is renamed with no fallback — they are development
+  conveniences, not user data.
+
 ### 9.4 Porting-process lessons
 
 Worth keeping, because they recurred:
@@ -1242,8 +1281,8 @@ Worth keeping, because they recurred:
    registry sources (`~/.cargo/registry/src/…`) instead of guessing.
 9. **A GUI test that saves shares the owner's config with the app.**
    `test_mode()` guards the real `config.json` with `cfg!(test)`, but that is
-   evaluated *inside `kaman-core`* — and cargo compiles a dependency without
-   `cfg(test)`, so `kaman-app`'s own tests silently wrote over
+   evaluated *inside `tarjoman-core`* — and cargo compiles a dependency without
+   `cfg(test)`, so `tarjoman-app`'s own tests silently wrote over
    `~/.config/kaman-ai-translator/config.json`. The symptom was a `direction`
    that changed between runs with no code touching it: the test's last
    `apply_direction` had rewritten it. Pin the base with
@@ -1425,7 +1464,7 @@ Worth keeping, because they recurred:
     Result<T, Error>`; an inline closure at the call site is E0282 (type
     annotations needed) because the compiler cannot infer `T` through the
     coercion. The shape that works, and that all three call sites now use, is
-    `let mut action = |e: &mut Box<dyn Engine>| -> Result<_, kaman_core::Error> {
+    `let mut action = |e: &mut Box<dyn Engine>| -> Result<_, tarjoman_core::Error> {
     … };` followed by `location_retry(cfg, engine, &mut action)`. Spelling the
     alias out once (`PageAction`) also keeps clippy's `type_complexity` quiet.
 30. **`serde_json::Value` has no `as_mut`.** Merging a key into a stored
@@ -1519,3 +1558,12 @@ Worth keeping, because they recurred:
     caught it asserted on the payload text rather than on "it did not panic",
     which is the general shape of lesson 1: the assertion has to be on the value
     the user sees.
+39. **A rename is a semantic change wherever a name is data.** The Tarjoman
+    rebrand was a `sed` sweep over ~35 files, and three of its hits were not
+    comments: `APP_NAME` (the config *folder* — a moving target for the user's
+    existing data), `DPAPI_ENTROPY` (mixed into the encrypted blob, so a
+    Python-written key stops decrypting on Windows) and the `user_agent` string
+    (sent to the server on every request). Everything else — crate names,
+    `use` paths, env vars, doc comments — was mechanical. The rule: after a
+    sweep, grep for the old name and read every hit that is *not* a comment,
+    because those are the ones that change behaviour.

@@ -44,19 +44,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kaman_core::config::{Config, Paths};
-use kaman_core::context::{clean_structure_items, clean_structure_value, BookContext};
-use kaman_core::engines::{make_engine, Engine};
-use kaman_core::extract::pdf::{PdfDoc, PdfPage};
-use kaman_core::extract::PageDict;
-use kaman_core::glossary::extract_glossary_candidates;
-use kaman_core::jobs::JobStore;
-use kaman_core::structure::{analyze_structure, structure_prompt_block, StructureSample};
-use kaman_core::translate::{translate_page, PageRequest};
 use serde_json::{json, Value};
+use tarjoman_core::config::{Config, Paths};
+use tarjoman_core::context::{clean_structure_items, clean_structure_value, BookContext};
+use tarjoman_core::engines::{make_engine, Engine};
+use tarjoman_core::extract::pdf::{PdfDoc, PdfPage};
+use tarjoman_core::extract::PageDict;
+use tarjoman_core::glossary::extract_glossary_candidates;
+use tarjoman_core::jobs::JobStore;
+use tarjoman_core::structure::{analyze_structure, structure_prompt_block, StructureSample};
+use tarjoman_core::translate::{translate_page, PageRequest};
 
 /// The outcome of one page, re-exported for the app's message type.
-pub use kaman_core::translate::Translated;
+pub use tarjoman_core::translate::Translated;
 
 /// `pymupdf.Matrix(1.5, 1.5)` — the scale `render_page_image` used
 /// (`translator_app_v3.py` L5608). Distinct from
@@ -537,7 +537,7 @@ impl Book {
                 (!block.is_empty()).then_some(block)
             },
             rich_context: self.rich_context(),
-            context_tail: kaman_core::chunking::rolling_context(
+            context_tail: tarjoman_core::chunking::rolling_context(
                 prev_text.as_deref().unwrap_or(""),
                 config.context_tail_chars,
             ),
@@ -590,9 +590,9 @@ fn string_list(value: &Value, key: &str) -> Vec<String> {
 /// stores. Unknown keys are not modelled.
 ///
 /// `pub(crate)` because the shell's AI structure pass writes its merged result
-/// back through the same six keys (`crate::structure_shape` in kaman-core is
+/// back through the same six keys (`crate::structure_shape` in tarjoman-core is
 /// the other direction).
-pub(crate) fn structure_to_value(structure: &kaman_core::context::StructureShape) -> Value {
+pub(crate) fn structure_to_value(structure: &tarjoman_core::context::StructureShape) -> Value {
     json!({
         "toc": structure.toc,
         "headings": structure.headings,
@@ -648,7 +648,7 @@ pub enum WorkerEvent {
     Partial(String),
     /// The page finished. `Error::Cancelled` is the `cancelled` signal; the
     /// app draws it as `cancelled_status` rather than as a failure.
-    Done(Result<Translated, kaman_core::Error>),
+    Done(Result<Translated, tarjoman_core::Error>),
 }
 
 /// The worker's channel halves, spelled out once because the full path is
@@ -665,7 +665,7 @@ type WorkerReceiver = iced::futures::channel::mpsc::UnboundedReceiver<WorkerEven
 ///
 /// The lifetime is named because two elided input lifetimes on an alias mean
 /// E0106 (§9.4 lesson 12).
-type PageAction<'a, T> = &'a mut dyn FnMut(&mut Box<dyn Engine>) -> Result<T, kaman_core::Error>;
+type PageAction<'a, T> = &'a mut dyn FnMut(&mut Box<dyn Engine>) -> Result<T, tarjoman_core::Error>;
 
 /// `S("wk_requests", n=num(n))` as a suffix, empty while the count is 0 —
 /// Python's `req_suffix` (L2281). A free function rather than a method so
@@ -760,11 +760,11 @@ pub(crate) fn location_retry<T>(
     config: &Config,
     engine: &mut Box<dyn Engine>,
     action: PageAction<T>,
-) -> Result<T, kaman_core::Error> {
+) -> Result<T, tarjoman_core::Error> {
     match action(engine) {
         Ok(value) => Ok(value),
         Err(err) => {
-            if err.message() != kaman_core::i18n::msg("gemini_location") {
+            if err.message() != tarjoman_core::i18n::msg("gemini_location") {
                 return Err(err);
             }
             // `make_engine` failing on the retry is not worth a second
@@ -789,7 +789,7 @@ pub(crate) fn location_retry<T>(
 pub fn page_translation(
     job: PageJob,
     handles: Option<&WorkerHandles>,
-) -> Result<Translated, kaman_core::Error> {
+) -> Result<Translated, tarjoman_core::Error> {
     // (The `handles` argument is `Option` so the tests can translate a page
     // without wiring a channel — see `crate::blocking`'s doc comment.)
     // The worker's own handle: `doc` is only ever borrowed from here to load
@@ -897,7 +897,7 @@ pub fn page_translation(
                 engine,
                 &job.config,
                 request,
-                kaman_core::translate::PageHooks::default(),
+                tarjoman_core::translate::PageHooks::default(),
             );
         }
         // `on_requests` (L2291) records the count and reports `wk_page` with
@@ -923,7 +923,7 @@ pub fn page_translation(
                 crate::strings::s("wk_page") + &req_suffix(count),
             ));
         };
-        let hooks = kaman_core::translate::PageHooks {
+        let hooks = tarjoman_core::translate::PageHooks {
             on_progress: Some(&mut on_progress),
             on_partial: Some(&mut on_partial),
             should_continue: Some(&mut should_continue),
@@ -1049,10 +1049,10 @@ pub(crate) fn sample_book(dir: &Path, name: &str, pages: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaman_core::Error;
+    use tarjoman_core::Error;
 
     /// Unwrap a [`location_retry`] result, panicking with the message rather
-    /// than the `Debug` repr — `kaman_core::Error` has no `PartialEq`, so the
+    /// than the `Debug` repr — `tarjoman_core::Error` has no `PartialEq`, so the
     /// assertions below compare `message()` instead of the values.
     fn retry_value(result: Result<usize, Error>) -> Result<usize, String> {
         result.map_err(|e| e.message().to_string())
@@ -1070,7 +1070,7 @@ mod tests {
     /// with its label, page label and stats set.
     #[test]
     fn an_opened_book_starts_on_page_zero_with_a_label() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-book-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-book-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 2);
         let paths = Paths::from_base(dir.clone());
         let config = Config {
@@ -1113,7 +1113,7 @@ mod tests {
     /// directions, matching `_sync_nav_buttons` (L5604).
     #[test]
     fn page_turns_stay_inside_the_book() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-nav-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-nav-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 2);
         let paths = Paths::from_base(dir.clone());
         let config = Config::default();
@@ -1141,7 +1141,7 @@ mod tests {
     /// one that has — saving so a reopen reads the mark back.
     #[test]
     fn a_review_mark_needs_a_translation_and_it_is_saved() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-review-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-review-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 1);
         let paths = Paths::from_base(dir.clone());
         let config = Config::default();
@@ -1170,7 +1170,7 @@ mod tests {
     /// document itself — which is what `impl BookSource for PdfDoc` supplies.
     #[test]
     fn the_rich_context_comes_from_the_document_not_the_structure() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-ctx-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-ctx-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 1);
         let paths = Paths::from_base(dir.clone());
         let book = open_sample(&path, &Config::default(), &paths);
@@ -1194,7 +1194,7 @@ mod tests {
         );
 
         // The document's own metadata is reachable through `BookSource`.
-        let doc_title = kaman_core::context::BookSource::meta_title(&book.doc);
+        let doc_title = tarjoman_core::context::BookSource::meta_title(&book.doc);
         assert!(doc_title.is_none(), "the fixture carries no title metadata");
     }
 
@@ -1203,7 +1203,7 @@ mod tests {
     /// past the end of the document.
     #[test]
     fn a_live_follow_page_is_clamped_to_the_book() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-show-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-show-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 2);
         let paths = Paths::from_base(dir.clone());
         let mut book = open_sample(&path, &Config::default(), &paths);
@@ -1220,7 +1220,7 @@ mod tests {
     /// and a second call reads it back instead of re-analysing.
     #[test]
     fn the_structure_is_analysed_once_and_cached_in_the_job() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-struct-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-struct-{}", std::process::id()));
         let path = sample_book(&dir, "book.pdf", 2);
         let paths = Paths::from_base(dir.clone());
         let mut book = open_sample(&path, &Config::default(), &paths);
@@ -1248,7 +1248,7 @@ mod tests {
     /// symptom, so every page of the fixture is checked for its text.
     #[test]
     fn sample_pages_extract_real_text() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-fixture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-fixture-{}", std::process::id()));
         let path = sample_book(&dir, "fixture.pdf", 2);
         let doc = PdfDoc::open(&path).expect("the fixture opens");
         assert_eq!(doc.page_count().unwrap(), 2);
@@ -1267,15 +1267,15 @@ mod tests {
     }
 
     /// The HTML export's page images: [`PdfDoc`] implements
-    /// [`kaman_core::export::PageImage`], and a fixture page renders to a
+    /// [`tarjoman_core::export::PageImage`], and a fixture page renders to a
     /// real JPEG (a JPEG's first bytes are `FF D8`), not to the `None` a
     /// broken render would produce. A page past the end degrades to `None`
     /// rather than panicking.
     #[test]
     fn sample_pages_render_to_jpegs_for_the_html_export() {
-        use kaman_core::export::PageImage as _;
+        use tarjoman_core::export::PageImage as _;
 
-        let dir = std::env::temp_dir().join(format!("kaman-app-jpeg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-jpeg-{}", std::process::id()));
         let path = sample_book(&dir, "jpeg.pdf", 2);
         let doc = PdfDoc::open(&path).expect("the fixture opens");
         for index in 0..2 {
@@ -1294,7 +1294,7 @@ mod tests {
     /// a long book's sample is capped, and a short one yields all of it.
     #[test]
     fn the_ai_sample_is_capped_at_eight_pages() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-sample-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-sample-{}", std::process::id()));
         let paths = Paths::from_base(dir.clone());
         let config = Config {
             direction: "en2fa".to_string(),
@@ -1326,7 +1326,7 @@ mod tests {
     /// structure is re-enriched rather than left untouched.
     #[test]
     fn the_local_analysis_follows_the_structure_auto_setting() {
-        let dir = std::env::temp_dir().join(format!("kaman-app-auto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tarjoman-app-auto-{}", std::process::id()));
         let paths = Paths::from_base(dir.clone());
         let config = Config {
             direction: "en2fa".to_string(),
@@ -1380,7 +1380,7 @@ mod tests {
         let mut calls = 0usize;
         let mut ok = |_: &mut Box<dyn Engine>| {
             calls += 1;
-            Ok::<_, kaman_core::Error>(calls)
+            Ok::<_, tarjoman_core::Error>(calls)
         };
         assert_eq!(
             retry_value(location_retry(&config, &mut engine, &mut ok)),
@@ -1405,7 +1405,7 @@ mod tests {
         // The counter is shared rather than local: `PageAction` is a `&mut dyn
         // FnMut`, so the closure owns its captures and the assertion below
         // could not read a local one.
-        let location = kaman_core::i18n::msg("gemini_location");
+        let location = tarjoman_core::i18n::msg("gemini_location");
         let calls = Arc::new(Mutex::new(0usize));
         {
             let calls = Arc::clone(&calls);
@@ -1438,7 +1438,7 @@ mod tests {
         let calls = Arc::new(Mutex::new(0usize));
         {
             let calls = Arc::clone(&calls);
-            let location = kaman_core::i18n::msg("gemini_location");
+            let location = tarjoman_core::i18n::msg("gemini_location");
             let mut always = move |_: &mut Box<dyn Engine>| {
                 let mut n = calls.lock().unwrap_or_else(|e| e.into_inner());
                 *n += 1;
@@ -1446,7 +1446,7 @@ mod tests {
             };
             assert_eq!(
                 retry_value(location_retry(&config, &mut engine, &mut always)),
-                Err(kaman_core::i18n::msg("gemini_location"))
+                Err(tarjoman_core::i18n::msg("gemini_location"))
             );
         }
         assert_eq!(

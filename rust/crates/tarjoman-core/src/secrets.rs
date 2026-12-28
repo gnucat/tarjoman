@@ -15,8 +15,11 @@ use base64::Engine as _;
 use crate::error::{Error, Result};
 use crate::i18n::msg;
 
-/// Entropy mixed into the DPAPI blob, identical to the Python value.
-pub const DPAPI_ENTROPY: &[u8] = b"kaman-ai-translator|dpapi|v3";
+/// Entropy mixed into the DPAPI blob. The Python app's was
+/// `b"kaman-ai-translator|dpapi|v3"`; the rebrand changed it, so a key the
+/// Python app encrypted on Windows no longer decrypts here (the base64 path
+/// ignores entropy, so the Linux leg is unaffected either way).
+pub const DPAPI_ENTROPY: &[u8] = b"tarjoman|dpapi|v3";
 
 pub const PREFIX_DPAPI: &str = "dpapi:";
 pub const PREFIX_B64: &str = "b64:";

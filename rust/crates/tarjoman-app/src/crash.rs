@@ -46,13 +46,13 @@ static CRASH_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// still leaves a trace. Calling it again re-points the log and re-installs the
 /// hook, which is harmless — Python's `install_crash_guard` docstring says the
 /// same ("چند بار صدا زدن بی‌ضرر است", L147).
-pub fn install(paths: &kaman_core::config::Paths) {
+pub fn install(paths: &tarjoman_core::config::Paths) {
     set_dir(paths.config_dir());
     install_hook();
 }
 
 /// Install just the panic hook. Split out so a test can install the hook
-/// without dragging a [`kaman_core::config::Paths`] along.
+/// without dragging a [`tarjoman_core::config::Paths`] along.
 pub fn install_hook() {
     std::panic::set_hook(Box::new(|info| {
         log(&panic_text(info));
@@ -164,7 +164,7 @@ mod tests {
     /// A fresh per-test folder, removed first so "creates its folder" is real.
     fn temp_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("kaman-crash-test-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("tarjoman-crash-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
