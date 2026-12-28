@@ -16,7 +16,9 @@
 //! (slice 2). The worker lifecycle — the busy lock, the status and progress
 //! bars, partial streaming and cancel — is slice 3.
 
+mod batch;
 mod book;
+mod dialogs;
 mod strings;
 mod view;
 
@@ -24,7 +26,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use batch::{BatchEvent, BatchHandles, BatchJob, BatchParams, BatchState, PendingBatch};
 use book::{Book, Opened, PageBody, PageJob, Translated, WorkerEvent, WorkerHandles};
+use dialogs::{BatchDialog, RangeChoice, ResumeChoice};
 use kaman_core::config::{Config, Paths, Theme as ConfigTheme};
 use kaman_core::types::Lang;
 
@@ -144,6 +148,15 @@ pub struct App {
     /// The iced runtime has no timer API, so the delay is a sleeping thread
     /// (`hide_after`) rather than a `QTimer`.
     pub status_epoch: u64,
+    /// The whole-book run and the dialog that starts it — `batch_worker`,
+    /// `batch_params` and the `_batch_*` page lists, grouped.
+    pub batch: BatchState,
+    /// `set_busy`'s navigation lock, told apart from the batch's own: a batch
+    /// run leaves `busy` set but must not lock the page turns, because the
+    /// worker follows the page it is translating (`on_batch_page_started`,
+    /// L5985) and the user may turn pages while it works. So the lock is a
+    /// separate flag the single-page path raises and the batch path clears.
+    pub nav_locked: bool,
 }
 
 /// iced requires `Message: Debug + Clone`. `Clone` is cheap here: the two
@@ -166,7 +179,41 @@ pub enum Message {
     /// `btn_cancel_batch` (L6058): set the worker's cancel flag and show
     /// `cancelling`. The worker stops at its next checkpoint and reports
     /// `Done(Err(Cancelled))`.
+    ///
+    /// With a batch up it cancels *that* instead (`on_cancel_batch`, L6064);
+    /// with neither, the flag below is already set and nothing happens.
     CancelTranslation,
+    /// `btn_batch` (L5637) — `start_batch_dialog` (L5820): the modal over the
+    /// workspace, with the book's page count and the job's progress in it.
+    BatchBook,
+    /// `radio_all` / `radio_range` (L4059/L4064): the two independent groups.
+    BatchRange(RangeChoice),
+    /// `spin_start`'s text — 1-based, clamped on read.
+    BatchFromPage(String),
+    BatchToPage(String),
+    /// `radio_keep` / `radio_restart` (L4106/L4110).
+    BatchResume(ResumeChoice),
+    /// `chk_structure` (L4123), defaulting to `structure_auto`.
+    BatchStructure(bool),
+    /// `chk_qc` (L4128), default on.
+    BatchQc(bool),
+    /// `spin_delay`'s text, seconds, clamped to `0..=30` on read.
+    BatchDelay(String),
+    /// `btn_start` (L4149): accept the form. An Anthropic run over enough pages
+    /// stops here for the cost question, so this usually lands on
+    /// [`Message::BatchCostGo`]'s side of the prompt.
+    BatchStart,
+    /// `btn_cancel` — drop the form without touching the job.
+    BatchCancel,
+    /// The cost question's `QMessageBox::Yes`: launch the pending run.
+    BatchCostGo,
+    /// …or its `No`: keep the parameters, drop the prompt.
+    BatchCostCancel,
+    /// `btn_pause` (L6045): pause the run, or resume it — the label follows
+    /// [`BatchState::paused`], and so does this arm.
+    PauseBatch,
+    /// A report from the batch worker — `BatchWorker`'s nine signals.
+    BatchEvent(BatchEvent),
     /// `_status_hide_timer` fired (L5704). Carries the epoch it was armed
     /// for; ignored once a newer status has replaced it.
     HideStatus(u64),
@@ -212,6 +259,8 @@ impl App {
             busy: false,
             cancel: None,
             status_epoch: 0,
+            batch: BatchState::default(),
+            nav_locked: false,
         }
     }
 
@@ -223,18 +272,34 @@ impl App {
     /// this is that sequence, and it is idempotent — the same call after a
     /// page turn refreshes the same panels.
     fn refresh(&mut self) {
+        self.refresh_page(false);
+    }
+
+    /// [`App::refresh`] with the output panel left alone —
+    /// `refresh_current_page(keep_output=True)` (L5569), which the batch path
+    /// uses so a page turn mid-run does not wipe what is streaming.
+    ///
+    /// `keep_output` is the only difference: everything else (the file label,
+    /// the page label, the stats, the review mark, the source panel) is
+    /// re-read from the job either way, because those are derived state and a
+    /// stale copy would disagree with the store.
+    fn refresh_page(&mut self, keep_output: bool) {
         let Some(book) = self.book.as_mut() else {
             self.file_name = None;
             self.stats = String::new();
             self.page_label = String::new();
-            self.translation = String::new();
+            if !keep_output {
+                self.translation = String::new();
+            }
             self.reviewed = false;
             return;
         };
         self.file_name = Some(book.label());
         self.page_label = book.page_label();
         self.stats = book.stats();
-        self.translation = book.panel_text();
+        if !keep_output {
+            self.translation = book.panel_text();
+        }
         self.reviewed = book.is_reviewed();
         self.page_body = book.page_view(self.view_source);
     }
@@ -286,6 +351,12 @@ fn boot() -> (App, Task<Message>) {
         if seed_translate() {
             task = Task::batch([task, translate_current_page(&mut app)]);
         }
+        // `KAMAN_BATCH` raises the whole-book dialog at boot, the same way
+        // [`seed_translate`] raises a worker: the modal is state, so it can be
+        // opened here rather than driven from a click.
+        if seed_batch() {
+            task = Task::batch([task, open_batch_dialog(&mut app)]);
+        }
     }
     (app, task)
 }
@@ -310,6 +381,15 @@ fn seed_path() -> Option<PathBuf> {
 /// [`seed_path`]: no Qt equivalent, and it keeps the shot reproducible.
 fn seed_translate() -> bool {
     std::env::var_os("KAMAN_TRANSLATE").is_some()
+}
+
+/// `KAMAN_BATCH` opens the whole-book dialog along with `KAMAN_OPEN`.
+///
+/// Same reasoning as [`seed_translate`]: the dialog is the only part of a
+/// whole-book run that a screenshot can show without a running engine, and the
+/// form's state is what the shot is of.
+fn seed_batch() -> bool {
+    std::env::var_os("KAMAN_BATCH").is_some()
 }
 
 /// Python's `_apply_direction`: switch the job to the new direction (which
@@ -348,20 +428,8 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Message::NextPage => {
-            if let Some(book) = app.book.as_mut() {
-                book.go_next();
-            }
-            app.refresh();
-            Task::none()
-        }
-        Message::PrevPage => {
-            if let Some(book) = app.book.as_mut() {
-                book.go_prev();
-            }
-            app.refresh();
-            Task::none()
-        }
+        Message::NextPage => turn_page(app, false),
+        Message::PrevPage => turn_page(app, true),
         Message::TranslatePage => translate_current_page(app),
         Message::Translated(Ok(translated)) => on_page_translated(app, translated),
         Message::Translated(Err(err)) => on_page_failed(app, err),
@@ -385,14 +453,20 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             WorkerEvent::Done(Err(err)) => on_page_failed(app, err),
         },
         Message::CancelTranslation => {
-            // `on_cancel_batch` (L6058) for the single-worker branch: the
-            // status flips to `cancelling`, the cancel button disables (the
-            // flag is already set, so a second click is inert), and the
-            // worker stops at its next checkpoint.
+            // `on_cancel_batch` (L6058) has three branches, and which one runs
+            // depends on what is up: the batch worker first (the button that
+            // exists during a whole-book run), then the single-page worker,
+            // then nothing — the flag is already set, so a second click is inert.
+            if let Some(handles) = app.batch.handles.clone() {
+                handles.cancel();
+                app.status = Some(strings::s("cancelling"));
+                return Task::none();
+            }
             if let Some(cancel) = app.cancel.as_ref() {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                app.status = Some(strings::s("cancelling"));
+                return Task::none();
             }
-            app.status = Some(strings::s("cancelling"));
             Task::none()
         }
         Message::HideStatus(epoch) => {
@@ -476,6 +550,66 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             app.refresh();
             Task::none()
         }
+
+        // --- the batch dialog (M3 slice 4) ---
+        Message::BatchBook => open_batch_dialog(app),
+        Message::BatchRange(choice) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.range = choice;
+            }
+            Task::none()
+        }
+        Message::BatchFromPage(value) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.from_page = value;
+            }
+            Task::none()
+        }
+        Message::BatchToPage(value) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.to_page = value;
+            }
+            Task::none()
+        }
+        Message::BatchResume(choice) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.resume = choice;
+            }
+            Task::none()
+        }
+        Message::BatchStructure(on) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.structure = on;
+            }
+            Task::none()
+        }
+        Message::BatchQc(on) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.qc = on;
+            }
+            Task::none()
+        }
+        Message::BatchDelay(value) => {
+            if let Some(dialog) = app.batch.dialog.as_mut() {
+                dialog.delay = value;
+            }
+            Task::none()
+        }
+        Message::BatchStart => start_batch(app),
+        Message::BatchCancel => {
+            app.batch.dialog = None;
+            app.nav_locked = false;
+            Task::none()
+        }
+        Message::BatchCostGo => launch_pending(app),
+        Message::BatchCostCancel => {
+            // `QMessageBox::No` (L5867): the parameters stay, so a later
+            // "translate book" can relaunch them; the prompt goes away.
+            app.batch.cost = None;
+            Task::none()
+        }
+        Message::PauseBatch => on_pause_clicked(app),
+        Message::BatchEvent(event) => on_batch_event(app, event),
     }
 }
 
@@ -604,6 +738,445 @@ fn hide_after(app: &mut App, delay_ms: u64) -> Task<Message> {
         },
         Message::HideStatus,
     )
+}
+
+/// `next_page` / `prev_page` (L5628/L5638), with the batch's live-follow told
+/// apart from the user's own turn.
+///
+/// Python set `_following_batch = False` in both, so a manual turn stops the
+/// worker from dragging the view back to the page it is translating; the
+/// refresh keeps the streaming output (`keep_output=True`) exactly as
+/// `next_page` did (L5636). The bounds check comes first because a turn past
+/// the end must not move the view at all.
+fn turn_page(app: &mut App, backwards: bool) -> Task<Message> {
+    let Some(book) = app.book.as_ref() else {
+        return Task::none();
+    };
+    let live = book.can_prev() && backwards || book.can_next() && !backwards;
+    if !live {
+        return Task::none();
+    }
+    app.batch.following = false;
+    if let Some(book) = app.book.as_mut() {
+        if backwards {
+            book.go_prev();
+        } else {
+            book.go_next();
+        }
+    }
+    // `keep_output=True`: a page turn mid-run leaves the streaming text alone.
+    app.refresh_page(app.batch.handles.is_some());
+    Task::none()
+}
+
+/// `start_batch_dialog` (L5820) — the modal over the workspace.
+///
+/// `start_batch` (L5828) built the dialog and read it in one go; iced's `exec`
+/// has no blocking counterpart, so the form is state ([`BatchState::dialog`])
+/// and `Message::BatchStart` is the accept. Refusing to open while a run is up
+/// is Python's guard (L5829): `btn_batch` is disabled by `set_busy` anyway, so
+/// this is the same rule read from the state instead of the widget.
+fn open_batch_dialog(app: &mut App) -> Task<Message> {
+    if app.busy || app.book.is_none() {
+        return Task::none();
+    }
+    let Some(book) = app.book.as_ref() else {
+        return Task::none();
+    };
+    let total = book.total_pages;
+    let completed = book.job.count();
+    app.batch.dialog = Some(BatchDialog::open(
+        total,
+        completed,
+        app.config.structure_auto,
+    ));
+    // The modal covers the window, so nothing behind it may be clicked.
+    app.nav_locked = true;
+    Task::none()
+}
+
+/// `btn_start` (L4149): accept the form, apply "start over", and either ask
+/// the cost question or launch.
+///
+/// `job.reset_translations()` runs *before* the estimate (L5843), which is why
+/// [`PendingBatch::restart`] is already applied by the time a pending run
+/// exists — the estimate counts the whole range, not what is left.
+fn start_batch(app: &mut App) -> Task<Message> {
+    let Some(dialog) = app.batch.dialog.clone() else {
+        return Task::none();
+    };
+    let Some(book) = app.book.as_mut() else {
+        return Task::none();
+    };
+
+    if dialog.wants_restart() {
+        book.job.reset_translations();
+        let _ = book.job.save();
+        app.status = Some(strings::s("restart_cleared"));
+    }
+
+    let mut params = dialog.params(None);
+    params.restart = dialog.wants_restart();
+    let structure_block = if dialog.structure {
+        // `start_batch` (L5887) analyses the book the first time the box is
+        // ticked and caches it in the job; `None` when the analysis found
+        // nothing to say.
+        book.ensure_structure()
+    } else {
+        None
+    };
+    params.structure_block = structure_block;
+
+    // The AI structure pass (`start_ai_structure_pass`, L5494) is slice 6 — it
+    // needs the engine and a settings dialog, and until then the local
+    // analysis is the whole structure (§9.3).
+
+    let pending = PendingBatch {
+        start: params.start,
+        end: params.end,
+        structure_block: params.structure_block.clone(),
+        qc: params.qc,
+        delay_sec: params.delay_sec,
+        restart: params.restart,
+    };
+    app.batch.dialog = None;
+
+    let Some(book) = app.book.as_ref() else {
+        return Task::none();
+    };
+    if let Some(body) = cost_body(app, book, &pending) {
+        app.batch.pending = Some(pending);
+        app.batch.cost = Some(body);
+        return Task::none();
+    }
+
+    app.batch.pending = Some(pending);
+    launch_pending(app)
+}
+
+/// The `anthropic_cost_body` paragraph, or `None` when no prompt is owed.
+///
+/// Anthropic only, and only at a dollar or more (L5853): a short job starts
+/// without being asked. Python's `end` argument is inclusive of the last page
+/// while the port's is exclusive, so `end + 1` reproduces `[start, end]`.
+fn cost_body(app: &App, book: &Book, pending: &PendingBatch) -> Option<String> {
+    if app.config.provider != kaman_core::config::Provider::Anthropic {
+        return None;
+    }
+    let estimate = kaman_core::engines::estimate_anthropic_cost_for_pages(
+        &kaman_core::engines::cost::PdfCostDoc::new(&book.doc),
+        &app.config.model,
+        pending.start.max(0) as usize,
+        // L5855 passes `end`, which Python reads as inclusive.
+        Some((pending.end + 1) as usize),
+    );
+    if estimate.usd < 1.0 {
+        return None;
+    }
+    let unknown = if estimate.known_model {
+        String::new()
+    } else {
+        strings::s("anthropic_cost_unknown")
+    };
+    let tokens = estimate.input_tokens + estimate.output_tokens;
+    Some(strings::s_fmt(
+        "anthropic_cost_body",
+        &[
+            ("a", &strings::num(pending.start + 1)),
+            ("b", &strings::num(pending.end + 1)),
+            ("model", &estimate.model),
+            ("tokens", &strings::num(tokens)),
+            ("in_tokens", &strings::num(estimate.input_tokens)),
+            ("out_tokens", &strings::num(estimate.output_tokens)),
+            ("usd", &format!("{:.2}", estimate.usd)),
+            ("unknown", &unknown),
+        ],
+    ))
+}
+
+/// `launch_batch_worker` (L5931) — hand the pending run to a worker thread.
+///
+/// This is also what a quota stop relaunches through (`on_pause_clicked`,
+/// L6053): the parameters are kept, so the same run starts again from the
+/// first page the job is missing.
+fn launch_pending(app: &mut App) -> Task<Message> {
+    // A run the dialog accepted but has not launched (`pending`), or one that
+    // already ran and is being relaunched from a quota stop (`params`). The
+    // two carry the same five values; Python kept only the second, because its
+    // cost question was answered before the worker started.
+    let params = app
+        .batch
+        .pending
+        .clone()
+        .map(|pending| BatchParams {
+            start: pending.start,
+            end: pending.end,
+            structure_block: pending.structure_block.clone(),
+            qc: pending.qc,
+            delay_sec: pending.delay_sec,
+            restart: pending.restart,
+        })
+        .or_else(|| app.batch.params.clone());
+    let Some(params) = params else {
+        return Task::none();
+    };
+    let Some(book) = app.book.as_ref() else {
+        return Task::none();
+    };
+
+    let job = BatchJob::gather(book, &app.config, &app.paths, &params);
+    let (handles, rx) = BatchHandles::channel();
+    let handles = Arc::new(handles);
+
+    app.batch.handles = Some(Arc::clone(&handles));
+    app.batch.params = Some(params);
+    app.batch.pending = None;
+    app.batch.cost = None;
+    app.batch.paused = false;
+    app.batch.following = true;
+    app.batch.started = Vec::new();
+    app.batch.done = Vec::new();
+    app.batch.progress = Some((0, 0));
+
+    // `launch_batch_worker` (L5918): the output panel is cleared and the range
+    // header written *before* the worker starts, so the first page's text lands
+    // under it rather than above.
+    let header = batch_header(app, book, &job);
+    app.translation = header;
+    app.busy = true;
+    // `set_busy(True, lock_navigation=False)` (L5917): the page turns stay
+    // live during a whole-book run, because the worker follows the page it is
+    // translating and the user may look at another one.
+    app.nav_locked = false;
+    app.status = Some(strings::s("batch_starting"));
+    app.refresh_page(true);
+    // The stats line and the page label follow the job, not the view.
+    if let Some(book) = app.book.as_mut() {
+        app.stats = book.stats();
+    }
+
+    std::thread::spawn(move || {
+        batch::batch_translation(job, Arc::clone(&handles));
+    });
+
+    Task::run(rx, Message::BatchEvent)
+}
+
+/// The range header `start_batch` (L5908) appends before the run.
+///
+/// It names the range the run will *actually* cover — with "keep", the stored
+/// pages are skipped, so the first line is the first unfinished page, not the
+/// one asked for. The quality and QC suffixes follow it.
+fn batch_header(app: &App, book: &Book, job: &BatchJob) -> String {
+    let todo = book.job.missing_pages(job.start, job.end);
+    let first = todo.first().map(|page| page + 1).unwrap_or(job.start + 1);
+    let mut header = strings::s_fmt(
+        "batch_header",
+        &[
+            ("a", &strings::num(first)),
+            ("b", &strings::num(job.end + 1)),
+        ],
+    );
+    let fast = matches!(
+        kaman_core::verify::quality_mode_of(Some(&app.config.quality_mode)),
+        kaman_core::QualityMode::Fast
+    );
+    header.push_str(&strings::s(if fast {
+        "quality_fast_on"
+    } else {
+        "quality_max_on"
+    }));
+    if job.qc {
+        header.push_str(&strings::s("qc_on"));
+    }
+    header.push('\n');
+    header
+}
+
+/// `on_batch_page_started` (L5972): live-follow the page being translated.
+///
+/// Only while [`BatchState::following`] — a manual page turn (L5630) clears
+/// that, and the worker then stops dragging the view. The followed page is the
+/// lowest *unfinished* started page (L5987), which for an ordered run is the
+/// page being translated.
+fn on_batch_page_started(app: &mut App, page: i64) {
+    if !app.batch.started.contains(&page) {
+        app.batch.started.push(page);
+    }
+    if !app.batch.following {
+        return;
+    }
+    let mut pending: Vec<i64> = app
+        .batch
+        .started
+        .iter()
+        .copied()
+        .filter(|page| !app.batch.done.contains(page))
+        .collect();
+    pending.sort_unstable();
+    let page = pending.first().copied().unwrap_or(page);
+    let Some(book) = app.book.as_mut() else {
+        return;
+    };
+    if page as usize == book.current_page() {
+        return;
+    }
+    book.show_page(page.max(0) as usize);
+    app.refresh_page(true);
+}
+
+/// `on_batch_page_done` (L5995): append the finished page to the output panel.
+///
+/// Qt's `append(x)` is `x + "\n"`, so the three appends here are
+/// `page_sep\ntext\n\n` — the separator, the text, and a blank line. The page
+/// label and the stats follow the job rather than the view, which is why
+/// `refresh_page` is called with the output kept.
+fn on_batch_page_done(app: &mut App, page: i64, text: String) {
+    if !app.batch.done.contains(&page) {
+        app.batch.done.push(page);
+    }
+    app.translation.push_str(&strings::s_fmt(
+        "page_sep",
+        &[("p", &strings::num(page + 1))],
+    ));
+    app.translation.push('\n');
+    app.translation.push_str(&text);
+    app.translation.push_str("\n\n");
+    if let Some(book) = app.book.as_mut() {
+        app.page_label = book.page_label();
+        app.stats = book.stats();
+    }
+}
+
+/// `on_batch_paused` / `on_batch_resumed` (L6008/L6015).
+fn on_batch_paused(app: &mut App) {
+    app.batch.paused = true;
+    app.status = Some(strings::s("paused_status"));
+}
+
+fn on_batch_resumed(app: &mut App) {
+    app.batch.paused = false;
+    app.status = Some(strings::s("resumed_status"));
+}
+
+/// `on_batch_quota` (L6020): the run stopped on a quota error, with the pages
+/// done so far saved. The handles go and the parameters stay, so the button
+/// offers to relaunch the same run (`on_pause_clicked`, L6053).
+fn on_batch_quota(app: &mut App, message: String) {
+    app.batch.handles = None;
+    app.batch.paused = true;
+    app.status = Some(strings::s("quota_status"));
+    // Python showed a `QMessageBox`; there is none, so the message goes to the
+    // output panel where the run's own text is (§9.3).
+    app.translation.push_str(&message);
+    app.translation.push('\n');
+    app.translation.push('\n');
+    if let Some(book) = app.book.as_mut() {
+        app.page_label = book.page_label();
+        app.stats = book.stats();
+    }
+}
+
+/// `on_batch_finished` / `on_batch_failed` (L6027/L6032): idle, then report.
+fn on_batch_finished(app: &mut App, message: String) -> Task<Message> {
+    idle_after_batch(app);
+    app.status = Some(message);
+    // The `QMessageBox.information` had an OK button the user dismissed; the
+    // status bar's 6s hide is the closest thing to it.
+    hide_after(app, 6000)
+}
+
+fn on_batch_failed(app: &mut App, message: String) -> Task<Message> {
+    idle_after_batch(app);
+    app.status = Some(strings::s("batch_failed_status"));
+    // …and the message itself, as with the quota stop.
+    app.translation.push_str(&message);
+    app.translation.push('\n');
+    app.translation.push('\n');
+    // No hide is armed here: `on_batch_failed` (L6032) left the bar up, and a
+    // failure the user has not read yet should not disappear (§9.3).
+    Task::none()
+}
+
+/// `_idle_after_batch` (L6034): drop the run, unlock, and refresh everything
+/// but the output — the whole book's stream is kept so the user can read it.
+fn idle_after_batch(app: &mut App) {
+    app.batch.handles = None;
+    app.batch.params = None;
+    app.batch.pending = None;
+    app.batch.cost = None;
+    app.batch.following = false;
+    app.batch.paused = false;
+    app.batch.progress = None;
+    app.busy = false;
+    app.cancel = None;
+    app.nav_locked = false;
+    app.refresh_page(true);
+    if let Some(book) = app.book.as_mut() {
+        app.stats = book.stats();
+        app.file_name = Some(book.label());
+    }
+}
+
+/// `on_pause_clicked` (L6045): pause, resume, or relaunch a stopped run.
+///
+/// A running worker toggles; a worker that has finished (the quota case) is
+/// relaunched from the parameters that were kept.
+fn on_pause_clicked(app: &mut App) -> Task<Message> {
+    if let Some(handles) = app.batch.handles.clone() {
+        if handles.is_paused() {
+            handles.resume();
+        } else {
+            handles.pause();
+        }
+        return Task::none();
+    }
+    if app.batch.params.is_some() {
+        app.status = Some(strings::s("resume_from_missing"));
+        return launch_pending(app);
+    }
+    Task::none()
+}
+
+/// One report from the batch worker — `BatchWorker`'s nine signals.
+fn on_batch_event(app: &mut App, event: BatchEvent) -> Task<Message> {
+    match event {
+        BatchEvent::Status(text) => {
+            app.status = Some(text);
+            Task::none()
+        }
+        BatchEvent::Progress(done, total) => {
+            app.batch.progress = Some((done, total));
+            Task::none()
+        }
+        BatchEvent::PageStarted(page) => {
+            on_batch_page_started(app, page);
+            Task::none()
+        }
+        BatchEvent::PageDone(page, text) => {
+            on_batch_page_done(app, page, text);
+            // The worker wrote to its own store; re-read the one the shell
+            // renders from, or the stats and the page label stay stale.
+            if let Some(book) = app.book.as_mut() {
+                book.job.load();
+            }
+            Task::none()
+        }
+        BatchEvent::Paused => {
+            on_batch_paused(app);
+            Task::none()
+        }
+        BatchEvent::Resumed => {
+            on_batch_resumed(app);
+            Task::none()
+        }
+        BatchEvent::Quota(message) => {
+            on_batch_quota(app, message);
+            Task::none()
+        }
+        BatchEvent::Finished(message) => on_batch_finished(app, message),
+        BatchEvent::Failed(message) => on_batch_failed(app, message),
+    }
 }
 
 fn main() -> iced::Result {
@@ -972,6 +1545,232 @@ mod tests {
         app.busy = false;
         let _ = update(&mut app, Message::HideStatus(7));
         assert!(app.status.is_none());
+    }
+
+    /// An `App` with a two-page fixture book open, for the batch tests.
+    ///
+    /// The config base is pinned first, as every other test here does: the run
+    /// saves the job and the config, and `strings::UI_LANG` is process-global.
+    fn batch_app(name: &str) -> App {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let paths = Paths::temp();
+        let dir = paths.base().to_path_buf();
+        let path = book::sample_book(&dir, name, 2);
+        let mut app = App::from_config(Config {
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        });
+        app.paths = paths.clone();
+        app.book = Some(match Book::open(&path, &app.config, &paths) {
+            Opened::Book(book) => *book,
+            Opened::Failed(message) => panic!("{message}"),
+        });
+        app.refresh();
+        app
+    }
+
+    /// `start_batch_dialog` (L5820) and `btn_start` (L4149): the modal opens
+    /// over the book, "start over" clears the stored translations *before* the
+    /// estimate, and accepting hands the form's choices to a pending run.
+    #[test]
+    fn the_batch_form_becomes_a_pending_run() {
+        let mut app = batch_app("form.pdf");
+
+        // The dialog opens with Python's defaults: the whole book, "keep",
+        // structure from the config, QC on.
+        let _ = update(&mut app, Message::BatchBook);
+        let dialog = app.batch.dialog.clone().expect("the modal is up");
+        assert_eq!(dialog.range, RangeChoice::All);
+        assert_eq!(dialog.resume, ResumeChoice::Keep);
+        assert!(
+            dialog.structure,
+            "the config's structure_auto is the default"
+        );
+        assert!(dialog.qc);
+        assert_eq!(dialog.delay, "0");
+        // The modal covers the window, so nothing behind it is clickable.
+        assert!(app.nav_locked);
+
+        // A specific range, and "start over" on a book with nothing stored yet
+        // is not a restart — the radio group only exists with something to
+        // resume (`wants_restart`, L4202).
+        let _ = update(&mut app, Message::BatchRange(RangeChoice::Specific));
+        let _ = update(&mut app, Message::BatchFromPage("1".to_string()));
+        let _ = update(&mut app, Message::BatchToPage("2".to_string()));
+        let _ = update(&mut app, Message::BatchResume(ResumeChoice::Restart));
+        assert!(!app.batch.dialog.as_ref().expect("up").wants_restart());
+
+        let _ = update(&mut app, Message::BatchStart);
+        assert!(app.batch.dialog.is_none(), "the modal closed on accept");
+        // No prompt: the fixture is a gemini config, not Anthropic's, so the
+        // run launches straight away and `pending` is empty — the parameters
+        // that were accepted are the ones the run carries.
+        assert!(app.batch.pending.is_none());
+        assert!(app.batch.cost.is_none());
+        let params = app.batch.params.clone().expect("the run's parameters");
+        assert_eq!((params.start, params.end), (0, 1));
+        assert!(params.qc);
+        assert!(app.batch.handles.is_some(), "the worker was launched");
+        assert!(app.batch.controls_visible());
+        assert!(app.busy, "`set_busy(True)` for the whole run");
+        // …and the page turns stay live during it (L5917).
+        assert!(!app.nav_locked);
+        // The range header went to the output panel before the run started,
+        // naming the range the run will actually cover.
+        let header = strings::s_fmt(
+            "batch_header",
+            &[("a", &strings::num(1)), ("b", &strings::num(2))],
+        );
+        assert!(
+            app.translation.starts_with(&header),
+            "the header leads the panel: {:?}",
+            app.translation
+        );
+    }
+
+    /// `on_pause_clicked` (L6045) and the pause/resume pair (L6008/L6015): a
+    /// running worker toggles, and the status bar's button relabels itself from
+    /// the run's own state rather than from a copy.
+    #[test]
+    fn pausing_a_run_relabels_the_button_and_resumes_it() {
+        let mut app = batch_app("pause.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+
+        // `pause()` only raises the worker's flag; the label follows the
+        // `Paused`/`Resumed` report, which the channel delivers on the next
+        // update. There is no runtime in a test, so the event is fed in by
+        // hand — the same message the stream would have carried.
+        let _ = update(&mut app, Message::PauseBatch);
+        let _ = update(&mut app, Message::BatchEvent(BatchEvent::Paused));
+        assert!(app.batch.paused);
+        assert_eq!(app.batch.pause_label(), strings::s("resume_btn"));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("paused_status").as_str())
+        );
+
+        let _ = update(&mut app, Message::PauseBatch);
+        let _ = update(&mut app, Message::BatchEvent(BatchEvent::Resumed));
+        assert!(!app.batch.paused);
+        assert_eq!(app.batch.pause_label(), strings::s("pause"));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("resumed_status").as_str())
+        );
+    }
+
+    /// A quota stop (L6020) keeps the parameters and drops the handles, so the
+    /// controls stay up and `on_pause_clicked` relaunches the same run from the
+    /// first page the job is missing — which is what `resume_from_missing` says.
+    #[test]
+    fn a_quota_stop_keeps_the_run_available() {
+        let mut app = batch_app("quota.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+
+        let _ = update(
+            &mut app,
+            Message::BatchEvent(BatchEvent::Quota("429".to_string())),
+        );
+        assert!(app.batch.handles.is_none(), "the worker is gone");
+        assert!(
+            app.batch.params.is_some(),
+            "the parameters stay for a relaunch"
+        );
+        assert!(app.batch.controls_visible());
+        assert!(app.batch.paused, "the button offers to resume");
+        assert_eq!(app.batch.pause_label(), strings::s("resume_btn"));
+        // There is no `QMessageBox`, so the message lands in the output panel.
+        assert!(app.translation.contains("429"));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("quota_status").as_str())
+        );
+
+        // Relaunching from a quota stop does not re-ask: the parameters are
+        // already there, and `launch_pending` reads them. `resume_from_missing`
+        // is written first and then overwritten by `launch_batch_worker`'s own
+        // status line (L5929) — the same order Python had, so the bar ends on
+        // "starting" either way.
+        let _ = update(&mut app, Message::PauseBatch);
+        assert!(app.batch.handles.is_some(), "the run started again");
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("batch_starting").as_str())
+        );
+    }
+
+    /// `_idle_after_batch` (L6034): a finished run drops everything and keeps
+    /// the output — the whole book's stream is what the user reads afterwards.
+    #[test]
+    fn a_finished_run_idles_and_keeps_its_output() {
+        let mut app = batch_app("finish.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+        let stream = app.translation.clone();
+
+        let _ = update(
+            &mut app,
+            Message::BatchEvent(BatchEvent::Finished(strings::s("wk_all_done"))),
+        );
+        assert!(app.batch.handles.is_none());
+        assert!(app.batch.params.is_none());
+        assert!(app.batch.pending.is_none());
+        assert!(!app.batch.controls_visible());
+        assert!(!app.busy);
+        assert!(!app.batch.following);
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("wk_all_done").as_str())
+        );
+        // The stream survived the idle, header included.
+        assert_eq!(app.translation, stream);
+        assert!(!app.translation.is_empty());
+    }
+
+    /// `on_batch_page_started` (L5972) live-follows the page being translated,
+    /// and stops doing so once the user turns a page themselves (L5630).
+    #[test]
+    fn live_following_stops_when_the_user_turns_a_page() {
+        let mut app = batch_app("follow.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+        assert!(app.batch.following, "a fresh run follows its worker");
+
+        let _ = update(&mut app, Message::BatchEvent(BatchEvent::PageStarted(1)));
+        assert_eq!(app.book.as_ref().expect("open").current_page(), 1);
+
+        // A manual turn clears the follow, and the next started page is then
+        // ignored — the user is looking at something else.
+        let _ = update(&mut app, Message::PrevPage);
+        assert!(!app.batch.following);
+        let _ = update(&mut app, Message::BatchEvent(BatchEvent::PageStarted(1)));
+        assert_eq!(app.book.as_ref().expect("open").current_page(), 0);
+    }
+
+    /// `on_batch_page_done` (L5995) appends the finished page under its
+    /// separator, the way Qt's three `append` calls did.
+    #[test]
+    fn a_finished_page_is_appended_under_its_separator() {
+        let mut app = batch_app("append.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+        let before = app.translation.len();
+
+        let _ = update(
+            &mut app,
+            Message::BatchEvent(BatchEvent::PageDone(0, "tr\ntr".to_string())),
+        );
+        assert!(app.batch.done.contains(&0));
+        // `page_sep` + the text + a blank line, in that order.
+        assert!(app.translation.len() > before + "tr\ntr".len());
+        assert!(app.translation.ends_with("tr\ntr\n\n"));
+        assert!(
+            app.translation
+                .contains(&strings::s_fmt("page_sep", &[("p", &strings::num(1))])),
+            "the separator names the page"
+        );
     }
 
     /// `page_label` for a one-page book, resolved in whatever UI language is

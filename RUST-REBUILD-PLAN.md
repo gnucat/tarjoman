@@ -80,7 +80,7 @@ kaman-ai-translator/
     │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
     │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png,
-    │                           m3-worker-{rtl,ltr}.png
+    │                           m3-worker-{rtl,ltr}.png, m3-batch-{rtl,ltr}.png
     └── crates/
         ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
         │   └── src/
@@ -119,16 +119,22 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–3 done — the app
-        │   ├── src/main.rs     986  App/Message/update: window chrome, theme,
+        ├── kaman-app/              ← M3, slices 1–4 done — the app
+        │   ├── src/main.rs   1,785  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
-        │   │                    thread and its event stream, cancel, status hide
-        │   ├── src/book.rs     840  Book/PageJob: open, structure, navigation,
+        │   │                    thread and its event stream, cancel, status hide,
+        │   │                    the batch state machine and its messages
+        │   ├── src/book.rs   1,053  Book/PageJob: open, structure, navigation,
         │   │                    per-page translate worker, WorkerEvent and
-        │   │                    WorkerHandles, stats, review
-        │   ├── src/view.rs     561  the bars + workspace, page image/text and
-        │   │                    translation panels, status and progress bars
-        │   │                    (init_ui port)
+        │   │                    WorkerHandles, stats, review, structure cache
+        │   ├── src/batch.rs    871  the batch worker: BatchState/BatchParams,
+        │   │                    BatchJob::gather, BatchEvent, pause/resume/
+        │   │                    cancel, quota and delay guards (BatchWorker)
+        │   ├── src/dialogs.rs  509  the two modals: the whole-book form and the
+        │   │                    Anthropic cost question (QDialog port)
+        │   ├── src/view.rs     633  the bars + workspace, page image/text and
+        │   │                    translation panels, status and progress bars,
+        │   │                    the modal Stack (init_ui port)
         │   ├── src/strings.rs  790  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
@@ -352,8 +358,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 | 1 | Shell — window chrome, theme, RTL, UI i18n | ✅ **done** |
 | 2 | Main window — page view, navigation, panels | ✅ **done** |
 | 3 | Worker lifecycle — busy lock, status, progress, cancel | ✅ **done** |
-| 4 | Batch dialog + batch worker (pause/resume/cancel) | ⬜ **next** |
-| 5 | Settings dialog (4 tabs) + provider switching | ⬜ |
+| 4 | Batch dialog + batch worker (pause/resume/cancel) | ✅ **done** |
+| 5 | Settings dialog (4 tabs) + provider switching | ⬜ **next** |
 | 6 | Connection test, cost dialog, quota guard, fallback | ⬜ |
 | 7 | Export UI, reviewed marks | ⬜ |
 | 8 | Worker lifecycle, crash guard, close semantics | ⬜ |
@@ -441,10 +447,54 @@ rather than from the panel text, which is what `refresh_current_page` (L5590)
 consults — and that fixes `chk_reviewed` too, since Python disables both in the
 same `else` branch. See §9.4 lesson 18.
 
-**Slice 4 is next**: the batch dialog and the batch worker — pause / resume /
-cancel across the whole book, `BatchWorker`'s per-page progress, and the quota
-and stop guards. The single-page worker's status bar grows `btn_pause` and the
-batch branch of `btn_cancel_batch` there.
+**Slice 4 — done.** `kaman-app` gained `batch.rs` (871) and `dialogs.rs`
+(509). `batch.rs` is the `BatchWorker` port: `BatchState` — the run's handles,
+the params a quota stop keeps for a relaunch, `paused`, live-follow, the
+started/done page lists, the last `(done, total)` fraction, the open dialog and
+the owed cost question — with `controls_visible` / `pause_label` as its two
+derived views; `BatchParams` and `PendingBatch`; `BatchJob::gather`, which
+copies what the thread needs and **overwrites** the config's request delay with
+the run's (L2340); `BatchEvent` (Status / PageStarted / PageDone / Paused /
+Quota / Finished / Failed); `BatchHandles` — the channel, the cancel flag and
+the request counter — and `run_batch` / `one_page`, which wire the same four
+`PageHooks` the single-page worker closes over its own signals, save each page
+**before** delivering it (L2493), carry the rolling context tail across pages,
+and run the QC pass only in fast mode (L2449). `dialogs.rs` is the two
+`QDialog`s: the whole-book form (the range radio, from/to fields that clamp and
+then sort the reversed pair the way L4219 does, the structure / QC checkboxes,
+the 0–30s delay) and the Anthropic cost question, whose body the shell
+pre-renders because `anthropic_cost_body` takes six placeholders.
+
+`main.rs` (1,785) gained `App::batch` / `App::nav_locked` and the fourteen
+batch messages; `refresh()` became a thin wrapper over
+`refresh_page(keep_output)` so a batch page landing must not clear the panel;
+`turn_page` stops live-follow the moment the user turns a page themselves
+(L5630); `launch_pending` resolves params from the pending run or, failing
+that, the kept ones — which is what makes a quota-stop relaunch work; and the
+`on_batch_*` handlers mirror Python's, including `on_batch_page_done`'s
+`sep\ntext\n\n` append. `view.rs` (633) grew the pause button (labelled from
+`pause_label`), the batch branch of Cancel, the determinate progress bar from
+`batch.progress`, and the nav lock while a run is up. `book.rs` (1,053) gained
+the structure enrichment the form's checkbox drives: `ensure_structure` now
+samples the real per-page dicts instead of the document alone, and `enrich`
+cleans headings and the TOC against one shape.
+
+The modal is the one place the port changes shape rather than copies it: iced
+has no `QDialog::exec`, so `view()` stacks the dialog over the window in a
+`Stack` and the overlay *is* the modality — `opaque` swallows every click, and
+`nav_locked` is the model-side half of the same lock. Because an in-stack
+overlay has no window-manager edge, the scrim dims the window behind and the
+panel carries a shadow; a Qt dialog gets both for free from the WM.
+
+Verified on screen in two configurations (`rust/docs/m3-batch-ltr.png`,
+`m3-batch-rtl.png`): the form up over a dimmed window in both directions, the
+range locked to the whole book with the from/to fields dark, and the RTL run
+mirroring the workspace under the same modal. `KAMAN_BATCH` is the seed that
+raises the dialog at boot alongside `KAMAN_OPEN` (§9.4 lesson 14). The suite is
+now 36 app tests: nine in `batch.rs`, five in `dialogs.rs`, one in `book.rs`
+(the structure cache), and six shell-level ones covering the form→pending
+transition, the pause relabel and resume, the quota relaunch, the finished-run
+idle, live-follow stopping on a page turn, and the appended page output.
 
 Two things slice 1 deliberately left open, both recorded in §9.3: the
 paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
@@ -619,7 +669,9 @@ Gaps opened by M3 slice 2 (the main window), recorded rather than hidden:
 - **Structure analysis never runs.** Python's `auto_analyze_structure` fires on
   open (`structure_auto`); here `job.structure()` stays `None`, so the
   structure block is empty and the rich context carries only the document
-  metadata and the TOC chapter. Deferred to slices 5/6.
+  metadata and the TOC chapter. Deferred to slices 5/6. *(Partly closed by
+  slice 4: the batch form's structure checkbox runs the local analysis; the AI
+  pass is still slice 6.)*
 - **No boilerplate set is derived.** `PdfPage::extract_text(&boiler)` takes the
   header/footer set as a parameter; Python derived it per page with
   `detect_repeated_lines`. Slice 2 passes `&[]`, so page text is returned
@@ -634,7 +686,7 @@ Gaps opened by M3 slice 2 (the main window), recorded rather than hidden:
   *(Closed by slice 3.)*
 - **The whole-book button is inert.** `Translate whole book` is drawn disabled
   because the batch worker is slice 4; the button exists so the nav row is
-  faithful.
+  faithful. *(Closed by slice 4.)*
 
 Gaps opened by M3 slice 3 (the worker lifecycle), recorded rather than hidden:
 
@@ -654,6 +706,27 @@ Gaps opened by M3 slice 3 (the worker lifecycle), recorded rather than hidden:
   had the same latency; neither tree can abort a socket mid-read.
 - **The status bar carries Cancel only.** `btn_pause` and the batch branch of
   `btn_cancel_batch` are slice 4; the frame and its layout are already there.
+  *(Closed by slice 4.)*
+
+Gaps opened by M3 slice 4 (the batch dialog + worker), recorded rather than hidden:
+
+- **The AI structure pass is still missing.** `start_batch` runs the *local*
+  analysis (`Book::ensure_structure`, cached in the job) when the form's box is
+  ticked, but Python's `start_ai_structure_pass` (L5494) — the model-driven
+  structure that fills a TOC-less book — is slice 6, so a book with no TOC
+  translates without one.
+- **Quota and failure notices land in the output panel.** Python raised a
+  `QMessageBox` for the quota stop and the failed page; here both are appended
+  to the translation panel as status lines, which keeps them on screen after
+  the run ends but loses the modal's centrality.
+- **The quota line arms no auto-hide.** The single-page status hides after 6s;
+  the batch quota line stays until the next message replaces it, because the
+  epoch timer belongs to the status bar, not to a finished run.
+- **The cost prompt loses the thousands separators.** The estimate body's token
+  counts print plain where Python's `:,` split them.
+- **The modal is an overlay, not a second window.** No WM decoration and no
+  `QDialog::exec` blocking; the `Stack` + scrim + shadow stand in, and modality
+  is enforced by `opaque` swallowing clicks plus `nav_locked`.
 
 ### 9.4 Porting-process lessons
 
@@ -790,3 +863,34 @@ Worth keeping, because they recurred:
     widget — and it surfaced only by pixel-sampling a screenshot for iced's
     disabled tint (`srgb(66,74,146)` against the enabled `srgb(88,101,242)`).
     Where a state has no test, the screenshot is the test.
+19. **iced 0.14 API traps hit by slice 4**, each of which cost a cycle:
+    `radio(label, ..)` takes `impl Into<String>` while `text_input` takes `&str`
+    for **both** its placeholder and its value, so every call site needs
+    `.as_str()` twice; `container::default` and `Theme::background_color()` do
+    not exist — the card styles are `container::rounded_box(theme)` /
+    `bordered_box(theme)` and the window colour is `theme.palette().background`;
+    `Scrollable` has no `max_height` (only `height(Length)`) and `Element` has
+    no `.padding`, so padding a modal body means padding the `Column` before
+    `.into()`; `UnboundedReceiver` wants `try_recv`, not the deprecated
+    `try_next`; and a struct holding an `UnboundedSender` derives `Debug`, but
+    one holding a sender *plus* atomics and a receiver does not — `BatchHandles`
+    needed a hand-rolled `Debug`. Related: `PageHooks::on_requests` is
+    `Box<dyn FnMut + Send>`, i.e. `'static`, so its closure cannot borrow the
+    shell's handles — `BatchHandles` needed `impl Clone` so the worker thread
+    can own its own copy.
+20. **A `Stack` overlay is not a modal by itself.** `Stack` defaults to
+    `Length::Shrink` and sizes itself to the base layer's *compressed*
+    intrinsic box, so a `Fill` overlay covers less than the window unless the
+    stack itself says `.width(Fill).height(Fill)` — the first screenshot showed
+    the scrim covering only the workspace. `widget::opaque` is a pass-through
+    that only captures events: the visible dim is the container's own style
+    background, and iced has no `QDialog::exec`, so the overlay *is* the
+    modality. And when the window manager's focus follows the mouse, activation
+    will not stick and a root capture yields whatever window is on top —
+    `import -window <id>` captures the window's own pixels regardless of
+    stacking, which is the fallback lesson 16 did not have.
+21. **`edit_file` fuzzy-matches.** A multi-edit batch once replaced a region
+    with a duplicated `match` block and left an unclosed delimiter, so the file
+    compiled nothing afterwards: re-read every edited region, and run
+    `cargo fmt` before trusting a hand-written one. (Lesson 3 is the no-op
+    variant of the same trap.)

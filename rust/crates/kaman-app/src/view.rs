@@ -68,11 +68,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     rows.push(workspace(app));
 
-    iced::widget::Column::with_children(rows)
+    let column = iced::widget::Column::with_children(rows)
         .spacing(10)
         .padding(MARGINS)
+        .height(Length::Fill);
+
+    // A modal is a `Stack`: the window underneath, then the dialog's opaque
+    // panel over it. iced has no `QDialog::exec`, so the overlay *is* the
+    // modality — it swallows the clicks and nothing behind it is reachable.
+    if app.batch.dialog.is_some() || app.batch.cost.is_some() {
+        // The `Stack` is `Shrink` by default and sizes itself to the base
+        // layer's *compressed* intrinsic box, which would leave the overlay
+        // covering less than the window — a `Fill` child needs the stack to
+        // say so (iced_widget's `Stack` docs).
+        return iced::widget::Stack::with_children(vec![
+            column.into(),
+            crate::dialogs::overlay(app),
+        ])
+        .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+    }
+    column.into()
 }
 
 /// The hairline under a tool bar: `#37362c` on dark, `#c4b998` on light.
@@ -84,8 +101,8 @@ fn hairline(theme: &Theme) -> iced::Color {
 }
 
 /// The muted colour of `lbl_lang_hint` (`#a39e93` on dark, `#57534a` on
-/// light).
-fn hint_color(theme: &Theme) -> iced::Color {
+/// light) — also the dialogs' estimate line, which is why this is public.
+pub fn hint_color(theme: &Theme) -> iced::Color {
     match theme {
         Theme::Dark => iced::Color::from_rgb(0.639, 0.620, 0.576),
         _ => iced::Color::from_rgb(0.341, 0.325, 0.290),
@@ -111,9 +128,9 @@ fn track_color(theme: &Theme) -> iced::Color {
 }
 
 /// Python's `font-weight: bold` on `lbl_page_title` and `lbl_output_title`
-/// (`init_ui`). The bundled family is kept so the bold face is the bundled
-/// one, not a system fallback.
-fn title_font() -> Font {
+/// (`init_ui`), and on the dialogs' titles. The bundled family is kept so the
+/// bold face is the bundled one, not a system fallback.
+pub fn title_font() -> Font {
     Font {
         weight: iced::font::Weight::Bold,
         ..Font::with_name(crate::FONT_FAMILY)
@@ -159,8 +176,11 @@ fn header(app: &App) -> Element<'_, Message> {
         .map(String::from)
         .unwrap_or_else(|| s("no_file"));
     // `set_busy` disables `btn_open` and `btn_settings` while a translation
-    // runs; `btn_open` stays live otherwise, book or no book.
-    let locked = app.busy;
+    // runs; `btn_open` stays live otherwise, book or no book. A paused batch
+    // re-enables settings (`on_batch_paused`, L6010) — that is the one moment
+    // Python unlocked it mid-run, so the settings are edited while the run
+    // waits.
+    let locked = app.busy && !app.batch.paused;
     hbar(
         app,
         vec![
@@ -205,8 +225,10 @@ fn nav(app: &App) -> Element<'_, Message> {
 
     // `_sync_nav_buttons` (L5604): prev is live past page 0, next before the
     // last page — and `set_busy` locks both while a single-page translation
-    // runs (`lock_navigation=True`).
-    let nav_locked = app.busy || !has_book;
+    // runs. A whole-book run does *not* lock them (`launch_batch_worker` passes
+    // `lock_navigation=False`, L5917): the worker follows the page it is
+    // translating and the user may look at another one while it works.
+    let nav_locked = (app.busy && app.nav_locked) || !has_book;
     let prev = app
         .book
         .as_ref()
@@ -251,7 +273,7 @@ fn nav(app: &App) -> Element<'_, Message> {
                 TooltipPosition::Top,
             )
             .into(),
-            // `btn_save` is slice 7 (export); `btn_batch` is slice 4.
+            // `btn_save` is slice 7 (export).
             button(text(s("save"))).into(),
             actionable(
                 button(text(s("translate_page"))),
@@ -259,7 +281,14 @@ fn nav(app: &App) -> Element<'_, Message> {
                 app.busy || !has_book,
             )
             .into(),
-            button(text(s("translate_book"))).into(),
+            // `btn_batch` (L5637) → `start_batch_dialog`: disabled while a
+            // run is up or no book is open, exactly as `set_busy` left it.
+            actionable(
+                button(text(s("translate_book"))),
+                Message::BatchBook,
+                app.busy || !has_book,
+            )
+            .into(),
         ],
     )
 }
@@ -370,67 +399,110 @@ fn review_bar(app: &App) -> Element<'_, Message> {
 }
 
 /// Python's `status_frame` (L4796): a `QFrame#bar` holding the bold
-/// `lbl_status`, with `btn_pause` and `btn_cancel_batch` to its left. Pause
-/// and the batch controls are slice 4; the cancel button is the one that
-/// exists here, and it is shown only while a worker runs —
-/// `translate_current_page` (L5740) shows it, `_end_status` (L5823) hides it
-/// again.
+/// `lbl_status`, with `btn_pause` and `btn_cancel_batch` to its left.
+///
+/// The order is Python's (L4807–4809): pause, cancel, then the status text.
+/// Pause is drawn only while a run — or a run's parameters — are up
+/// (`_set_batch_controls`, L5716), and its label follows the run's paused
+/// state (`on_batch_paused`, L6009). Cancel is drawn while either worker runs
+/// or the batch controls are up, and greys out once its flag is set
+/// (`on_cancel_batch`, L6062) so a second click is inert.
 ///
 /// `None` means the frame is hidden, which is what `_hide_status_if_idle`
 /// (L5704) leaves it as once the hide delay expires: `app.status == None`.
 fn status_bar(app: &App) -> Option<Element<'_, Message>> {
     let status = app.status.clone()?;
+
     // `on_cancel_batch` (L6058) greys the button out once the flag is set, so
     // a second click is inert. The flag *is* that state (`single_worker.cancel`
-    // sets it), so read it rather than comparing the status label.
+    // sets it), so read it rather than comparing the status label. A batch
+    // cancel reads the worker's own flag instead.
     let cancel_pending = app
-        .cancel
+        .batch
+        .handles
         .as_ref()
-        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .map(|handles| handles.is_cancelled())
+        .or_else(|| {
+            app.cancel
+                .as_ref()
+                .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        })
         .unwrap_or(false);
-    Some(hbar(
-        app,
-        vec![
+
+    let mut children: Vec<Element<'_, Message>> = Vec::new();
+    if app.batch.controls_visible() {
+        children.push(
+            actionable(
+                button(text(app.batch.pause_label())),
+                Message::PauseBatch,
+                false,
+            )
+            .into(),
+        );
+    }
+    if app.busy || app.batch.controls_visible() {
+        children.push(
             actionable(
                 button(text(s("cancel_btn"))),
                 Message::CancelTranslation,
-                !app.busy || cancel_pending,
+                cancel_pending,
             )
             .into(),
-            text(status)
-                .font(title_font())
-                .color(accent_color(&app.iced_theme()))
-                .into(),
-        ],
-    ))
+        );
+    }
+    children.push(
+        text(status)
+            .font(title_font())
+            .color(accent_color(&app.iced_theme()))
+            .into(),
+    );
+    Some(hbar(app, children))
 }
 
 /// Python's `progress_row` (L4896): `lbl_percent` at the row's start, then the
 /// `QProgressBar` filling the rest. Both are hidden until a worker starts
 /// (`_set_progress_visible`, L5785), so this is `None` the rest of the time.
 ///
-/// The bar is drawn full. iced 0.14's `ProgressBar` is determinate-only — no
-/// indeterminate mode — and `SinglePageWorker` never emits a fraction: its
-/// `progress` signal is connected (L5759) but nothing emits it, so Python
-/// spins an indeterminate bar for the whole page and labels it `…`.
+/// Two modes, and `on_progress` (L5775) picks between them:
+///
+/// - **Determinate** for a whole-book run, which emits `(done, total)` per
+///   page, and only when there is more than one page — Python's `total > 1`
+///   guard, because a one-page range has no percentage worth showing.
+/// - **The ellipsis row** for a single page: `SinglePageWorker` never emits a
+///   fraction (its `progress` signal is connected, L5759, but nothing sends on
+///   it), so Python spun an indeterminate bar and hardcoded `…` as the label.
+///   iced 0.14's `ProgressBar` is determinate-only, so the bar is drawn full.
 fn progress_row(app: &App) -> Option<Element<'_, Message>> {
     if !app.busy {
         return None;
     }
     let accent = accent_color(&app.iced_theme());
-    // The percentage label carries the ellipsis, not a number: Python hardcodes
-    // it (L5744) because it is punctuation, not prose, and no `S(...)` key
-    // exists for it.
+
+    let (label, bar) = match app.batch.progress {
+        Some((done, total)) if total > 1 => (
+            s_fmt(
+                "percent",
+                &[(
+                    "n",
+                    &crate::strings::num(((done as f32) * 100.0 / (total as f32)).round() as usize),
+                )],
+            ),
+            progress_bar::ProgressBar::new(0.0..=total as f32, done as f32),
+        ),
+        _ => (
+            // Punctuation, not prose: no `S(...)` key exists for it (L5744).
+            "…".to_string(),
+            progress_bar::ProgressBar::new(0.0..=1.0, 1.0),
+        ),
+    };
+
     let children = mirror_row(
         app,
         vec![
-            text("…").font(title_font()).color(accent).into(),
+            text(label).font(title_font()).color(accent).into(),
             // `progress_row.setSpacing(8)`.
             space::horizontal().width(8).into(),
-            progress_bar::ProgressBar::new(0.0..=1.0, 1.0)
-                .girth(6.0)
-                .style(progress_style)
-                .into(),
+            bar.girth(6.0).style(progress_style).into(),
         ],
     );
     Some(

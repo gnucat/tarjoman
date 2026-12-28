@@ -45,13 +45,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kaman_core::config::{Config, Paths};
-use kaman_core::context::BookContext;
+use kaman_core::context::{clean_structure_items, clean_structure_value, BookContext};
 use kaman_core::engines::make_engine;
 use kaman_core::extract::pdf::{PdfDoc, PdfPage};
+use kaman_core::extract::PageDict;
+use kaman_core::glossary::extract_glossary_candidates;
 use kaman_core::jobs::JobStore;
-use kaman_core::structure::structure_prompt_block;
+use kaman_core::structure::{analyze_structure, structure_prompt_block, StructureSample};
 use kaman_core::translate::{translate_page, PageRequest};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The outcome of one page, re-exported for the app's message type.
 pub use kaman_core::translate::Translated;
@@ -200,13 +202,21 @@ impl Book {
     /// `glossary_candidates` has no [`BookContext`] field, so that line is
     /// missing — see the module docs.
     pub fn rich_context(&self) -> String {
+        self.rich_context_at(self.current_page())
+    }
+
+    /// [`Book::rich_context`] for an arbitrary page — `_rich_context(page)`
+    /// (L5460), which is what a whole-book run hands its worker
+    /// (`launch_batch_worker`, L5938): the chapter is looked up *for the page
+    /// the run starts on*, not for whichever page happens to be showing.
+    pub fn rich_context_at(&self, page: usize) -> String {
         let ctx = BookContext::build_from_value(
             Some(&self.doc),
             Some(self.path.as_path()),
             self.structure().as_ref(),
             // Python passed `current_page`, and `build_book_context` treats it
             // as a 0-based page — the caller's index, not a page number.
-            Some(self.current_page() as i64),
+            Some(page as i64),
         );
         ctx.prompt_block()
     }
@@ -305,6 +315,134 @@ impl Book {
         }
     }
 
+    /// Show a page by index, clamped to the book — `self.current_page = page`
+    /// as `on_batch_page_started` (L5991) set it, which has no bounds check of
+    /// its own because the worker only names pages it is translating.
+    ///
+    /// The clamp is here rather than at the call site so a caller cannot make
+    /// the view read past the end of the document.
+    pub fn show_page(&mut self, page: usize) {
+        self.current = page.min(self.total_pages.saturating_sub(1));
+    }
+
+    /// `auto_analyze_structure`'s local half (L5473) plus `_enrich_structure`
+    /// (L5434), run on demand — `start_batch` (L5887) analyses the book the
+    /// first time the structure box is ticked and caches the result in the job.
+    ///
+    /// Returns the prompt block to hand the run, or `None` when there is
+    /// nothing to say: an empty document, or an analysis that produced no
+    /// headings, labels and TOC. The stored structure is left alone when the
+    /// book already has one, which is what `job.structure or …` did.
+    pub fn ensure_structure(&mut self) -> Option<String> {
+        if self.structure().is_none() {
+            let pages = self.doc.pages();
+            let toc: Vec<String> = self.doc.toc().into_iter().map(|e| e.title).collect();
+            // The dicts are materialised first so `StructureSample` can point at
+            // them; inside the `map` the `Result` would be a temporary.
+            let dicts: Vec<Option<PageDict>> =
+                pages.iter().map(|page| page.page_dict().ok()).collect();
+            let samples: Vec<StructureSample<'_>> = dicts
+                .iter()
+                .map(|dict| StructureSample {
+                    page_dict: dict.as_ref(),
+                })
+                .collect();
+            // 15, Python's default (`analyze_structure(doc)`, L2534).
+            if let Some(local) = analyze_structure(&samples, &toc, 15) {
+                let structure = self.enrich(local.to_shape());
+                self.job.set_structure(Some(structure));
+                let _ = self.job.save();
+            }
+        }
+        let block = self.structure_block();
+        (!block.is_empty()).then_some(block)
+    }
+
+    /// `_enrich_structure` (L5434): clean a local analysis, fold in the
+    /// document's TOC and headings, and harvest glossary candidates from the
+    /// first twelve pages.
+    ///
+    /// The three steps are independent fills, not one pass: the TOC only
+    /// arrives when the structure has none, the headings are the context's and
+    /// the structure's *cleaned together*, and the candidates are only
+    /// harvested when the structure has none.
+    fn enrich(&self, structure: kaman_core::context::StructureShape) -> Value {
+        let shape = structure_to_value(&structure);
+        let ctx = BookContext::build_from_value(
+            Some(&self.doc),
+            Some(self.path.as_path()),
+            Some(&shape),
+            Some(self.current_page() as i64),
+        );
+
+        // `clean_structure(structure)` — headings and labels filtered against
+        // the structure's own TOC, which is empty here.
+        let mut value = clean_structure_value(&shape);
+
+        // `if ctx.get("toc") and not structure.get("toc")`.
+        if ctx.toc.is_empty() {
+            // Nothing to add: leave the (empty) TOC alone.
+        } else if string_list(&value, "toc").is_empty() {
+            let titles: Vec<Value> = ctx
+                .toc
+                .iter()
+                .take(40)
+                .cloned()
+                .map(Value::String)
+                .collect();
+            if let Some(map) = value.as_object_mut() {
+                map.insert("toc".to_string(), Value::Array(titles));
+            }
+        }
+
+        // `clean_structure_items(ctx.headings + structure.headings, 20, known)`
+        // with `known` being the context's TOC plus its title.
+        let known: Vec<String> = ctx
+            .toc
+            .iter()
+            .chain(std::iter::once(&ctx.title))
+            .cloned()
+            .collect();
+        let mut headings = ctx.headings.clone();
+        headings.extend(string_list(&value, "headings"));
+        let cleaned_headings = clean_structure_items(&headings, 20, &known);
+        if let Some(map) = value.as_object_mut() {
+            map.insert(
+                "headings".to_string(),
+                Value::Array(
+                    cleaned_headings
+                        .into_iter()
+                        .map(Value::String)
+                        .collect::<Vec<_>>(),
+                ),
+            );
+        }
+
+        // Glossary candidates, from the first 12 pages' text.
+        if string_list(&value, "glossary_candidates").is_empty() {
+            let mut sample: Vec<String> = Vec::new();
+            for page in self.doc.pages().into_iter().take(12) {
+                sample.push(page.plain_text());
+            }
+            let refs: Vec<&str> = sample.iter().map(String::as_str).collect();
+            let headings_now = string_list(&value, "headings");
+            let candidates = extract_glossary_candidates(&refs, &headings_now, 60);
+            if let Some(map) = value.as_object_mut() {
+                map.insert(
+                    "glossary_candidates".to_string(),
+                    Value::Array(
+                        candidates
+                            .into_iter()
+                            .map(Value::String)
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+            }
+        }
+
+        value
+    }
+
     /// `translate_current_page`'s request (L5728): the structure block, the
     /// previous page's tail and the rich context, all read off this book.
     pub fn translate_request(&self, config: &Config) -> PageJob {
@@ -353,6 +491,37 @@ impl Book {
             ],
         )
     }
+}
+
+/// Read one string-array key off a structure `Value` — Python's
+/// `structure.get("headings", [])`, where a non-list value yields nothing.
+fn string_list(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|item| match item {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The [`StructureShape`] as a `Value`, the shape [`JobStore::structure`]
+/// stores. Unknown keys are not modelled, so this is the local analysis and
+/// nothing else — an already-stored structure never comes through here.
+fn structure_to_value(structure: &kaman_core::context::StructureShape) -> Value {
+    json!({
+        "toc": structure.toc,
+        "headings": structure.headings,
+        "labels": structure.labels,
+        "ai_summary": structure.ai_summary,
+        "glossary": structure.glossary,
+        "names": structure.names,
+    })
 }
 
 /// What the source panel shows for the current page.
@@ -812,6 +981,50 @@ mod tests {
         // The document's own metadata is reachable through `BookSource`.
         let doc_title = kaman_core::context::BookSource::meta_title(&book.doc);
         assert!(doc_title.is_none(), "the fixture carries no title metadata");
+    }
+
+    /// `show_page` clamps rather than panicking: the worker names the page it
+    /// is translating (L5991), and an out-of-range index must not put the view
+    /// past the end of the document.
+    #[test]
+    fn a_live_follow_page_is_clamped_to_the_book() {
+        let dir = std::env::temp_dir().join(format!("kaman-app-show-{}", std::process::id()));
+        let path = sample_book(&dir, "book.pdf", 2);
+        let paths = Paths::from_base(dir.clone());
+        let mut book = open_sample(&path, &Config::default(), &paths);
+
+        book.show_page(1);
+        assert_eq!(book.current_page(), 1);
+
+        book.show_page(99);
+        assert_eq!(book.current_page(), 1, "clamped to the last page");
+    }
+
+    /// `ensure_structure` (L5473 + L5887): the fixture's pages carry a heading
+    /// per page, so the analysis finds them and stores the result in the job —
+    /// and a second call reads it back instead of re-analysing.
+    #[test]
+    fn the_structure_is_analysed_once_and_cached_in_the_job() {
+        let dir = std::env::temp_dir().join(format!("kaman-app-struct-{}", std::process::id()));
+        let path = sample_book(&dir, "book.pdf", 2);
+        let paths = Paths::from_base(dir.clone());
+        let mut book = open_sample(&path, &Config::default(), &paths);
+
+        assert!(book.structure().is_none(), "nothing analysed on open");
+        let block = book.ensure_structure();
+        assert!(block.is_some(), "the fixture has a heading per page");
+        assert!(
+            book.structure_block().contains("Chapter/section headings"),
+            "the prompt block describes the headings it found"
+        );
+
+        // The stored structure survives a reopen, and the second call is a
+        // read rather than another analysis (`job.structure or …`).
+        let stored = book.structure().expect("the analysis was stored");
+        assert!(stored.is_object());
+        let mut reopened = open_sample(&path, &Config::default(), &paths);
+        assert_eq!(reopened.structure(), Some(stored));
+        assert_eq!(reopened.ensure_structure(), block);
     }
 
     /// The fixture must carry real content: a PDF whose xref is missing still
