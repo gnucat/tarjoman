@@ -9,14 +9,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v357_reset_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v357_reset_")
 os.environ["APPDATA"] = _TEST_HOME
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-import kaman_core as core  # noqa: E402
+import tarjoman_core as core  # noqa: E402
 import translator_app_v3 as ui  # noqa: E402
 
 _app = None

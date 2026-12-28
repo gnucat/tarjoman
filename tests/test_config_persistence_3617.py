@@ -22,13 +22,13 @@ import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ["KAMAN_TEST_MODE"] = "1"
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="kaman-3617-")  # forced, never setdefault
+os.environ["TARJOMAN_TEST_MODE"] = "1"
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="tarjoman-3617-")  # forced, never setdefault
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt6.QtWidgets import QApplication
 
-import kaman_core as core
+import tarjoman_core as core
 import translator_app_v3 as ui
 
 _app = QApplication.instance() or QApplication([])
@@ -111,7 +111,7 @@ class TestConfigPersistence3617(unittest.TestCase):
         self.assertEqual(cfg3["profiles"]["gemini"]["api_key"], "")
 
     def test_test_mode_refuses_real_roaming(self):
-        fake_profile = tempfile.mkdtemp(prefix="kaman-3617-user-")
+        fake_profile = tempfile.mkdtemp(prefix="tarjoman-3617-user-")
         real_roaming = os.path.join(fake_profile, "AppData", "Roaming")
         old = {k: os.environ.get(k) for k in ("APPDATA", "USERPROFILE")}
         try:

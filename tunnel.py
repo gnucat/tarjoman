@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-tunnel — اتصال امن خودکار برای مترجم هوش مصنوعی کمن.
+tunnel — اتصال امن خودکار برای مترجم هوش مصنوعی ترجمان.
 
 ارکستراسیون بی‌صدای هستهٔ Aether (https://github.com/CluvexStudio/Aether)
 برای دور زدن فیلترینگ و تحریم‌های منطقه‌ای — پورت Python از TunnelManager
@@ -75,7 +75,7 @@ def secure_ssl_context():
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context
-APP_DATA_FOLDER = "Kaman AI Translator"
+APP_DATA_FOLDER = "Tarjoman"
 
 # بازهٔ پورت مترجم: ۱۸۳۲–۱۸۴۴. کمند بازهٔ ۱۸۱۹–۱۸۳۱ را اسکن و adopt
 # می‌کند، پس مترجم عمداً بازهٔ جداگانه دارد تا وقتی هر دو برنامه
@@ -328,7 +328,7 @@ def _is_loopback(host):
 
 def is_valid_proxy_url(url):
     """نشانی پروکسی دستی معتبر است؟ همان قانون validate_config در
-    kaman_core (scheme الزامی + hostname)، به‌علاوهٔ socks5/socks که
+    tarjoman_core (scheme الزامی + hostname)، به‌علاوهٔ socks5/socks که
     کرومیوم می‌پذیرد. مقدار بی‌معنی (بدون scheme، با فاصله، بدون
     host) یعنی صفحهٔ کلید بی‌صدا لود نمی‌شود، پس پیش از فرستادن به
     مرورگر/موتور رد می‌شود."""
@@ -371,7 +371,7 @@ def effective_base_url(cfg):
     فیلد base_url در cfg پیش‌فرضش آدرس لوکال Ollama است (پیش‌فرض
     OpenAI)؛ برای Gemini/Anthropic این مقدار بی‌معناست و نباید باعث
     شود ارائه‌دهنده «لوکال» شمرده شود و تونل هرگز بالا نیاید. همان
-    منطق make_engine در kaman_core: آدرس لوکالِ پیش‌فرض خالی شمرده
+    منطق make_engine در tarjoman_core: آدرس لوکالِ پیش‌فرض خالی شمرده
     می‌شود و Anthropic در حالت default همیشه به api.anthropic.com
     می‌رود.
     """
@@ -1904,7 +1904,7 @@ class TunnelManager:
             if proc["pid"] == current_pid:
                 continue
             parent = self._parent_name(proc.get("ppid") or 0)
-            if parent.startswith("kaman-ai-translator") or \
+            if parent.startswith(("kaman-ai-translator", "tarjoman")) or \
                     parent.startswith("python"):
                 continue
             try:

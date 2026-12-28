@@ -96,7 +96,7 @@ def main():
         zip_path = os.path.join(tmp_dir, ASSET_NAME)
         print(f"downloading {BASE_URL}")
         req = urllib.request.Request(
-            BASE_URL, headers={"User-Agent": "kaman-ai-translator"}
+            BASE_URL, headers={"User-Agent": "tarjoman"}
         )
         with urllib.request.urlopen(req, timeout=900, context=_secure_ctx()) as resp, \
                 open(zip_path, "wb") as fh:

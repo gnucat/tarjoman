@@ -10,11 +10,11 @@ import sys
 import tempfile
 import unittest
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v356_model_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v356_model_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import kaman_core as core  # noqa: E402
+import tarjoman_core as core  # noqa: E402
 
 LEGACY = ("gemini-2.5-flash", "gemini-3.6-flash", "gemini-3.8-flash",
           "models/gemini-3.6-flash", "")

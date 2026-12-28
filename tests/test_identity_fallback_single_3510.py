@@ -22,7 +22,7 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v3510_home_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v3510_home_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -31,7 +31,7 @@ import tunnel
 
 class _LockedIdentityCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3510_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3510_")
         self.logs = []
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
@@ -186,10 +186,10 @@ class TestUnmovableIdentityFallback(_LockedIdentityCase):
 class TestSingleInstance3510(unittest.TestCase):
     def test_mutex_name_independent_of_exe_and_version(self):
         import translator_app_v3 as ui
-        profile = os.path.join(self.tmp_profile(), "kaman-ai-translator")
+        profile = os.path.join(self.tmp_profile(), "tarjoman-ai-translator")
         name = ui._single_instance_mutex_name(profile)
         self.assertTrue(name.startswith(
-            "Local\\KamanAITranslator.SingleInstance."))
+            "Local\\TarjomanAITranslator.SingleInstance."))
         # Same profile, however the exe is named or versioned: the
         # name is derived from the profile only.
         self.assertEqual(

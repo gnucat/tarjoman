@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v354_settings_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v354_settings_")
 os.environ["APPDATA"] = _TEST_HOME
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PyQt6.QtCore import Qt, QEvent, QObject  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
-import kaman_core as core  # noqa: E402
+import tarjoman_core as core  # noqa: E402
 import translator_app_v3 as ui  # noqa: E402
 import updater as updater_mod  # noqa: E402
 

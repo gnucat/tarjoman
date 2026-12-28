@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- **Renamed: Kaman AI Translator → Tarjoman.** The app, its window title,
+  its config folder and its source tree are rebranded. Concretely: the core
+  module `kaman_core.py` is now `tarjoman_core.py`, the Inno Setup script
+  `kaman-ai-translator.iss` is now `tarjoman.iss`, the config folder moves
+  from `%APPDATA%\kaman-ai-translator\` to `%APPDATA%\tarjoman\` (the Aether
+  identity folder moves with it, so the WARP identity re-registers on the
+  first run after upgrading), and every `KAMAN_*` environment variable is
+  now `TARJOMAN_*` (`KAMAN_CONFIG_DIR` is still honoured as a fallback).
+  The published Windows installer keeps its file name
+  `kaman-ai-translator-<version>-setup.exe` until the Rust build replaces
+  it. Nothing else changed: no option was added or removed, and every
+  entry below is left exactly as it was written, since it describes what
+  shipped at the time.
+- The same rebrand is applied across the Rust workspace under `rust/`
+  (`tarjoman-core`, `tarjoman-app`, `tarjoman-cli`; the binary is
+  `tarjoman`). See `RUST-REBUILD-PLAN.md`.
+
 ## 3.6.18 (2026-12-15)
 
 - Three owner reports fixed together. (1) Mouse cursor wrong again after saving settings: the settings dialog closes under a stationary mouse that is usually over a text panel, and the cursor refresh pushed and popped Arrow, leaving the visible OS cursor as Arrow even over the translation box - the one place the I-beam belongs - until the mouse crossed a widget boundary; the stored shapes were right, the visible one was wrong, exactly after a save. The refresh now pushes the shape that belongs under the mouse, the cursor contract (I-beam only in the translation box, arrow everywhere else) is re-asserted on settings save/close and on theme re-apply, and if it still does not hold the app tells the user to close and reopen it instead of continuing with a broken cursor. (2) Whole-book translation went to the next page before finishing the current one, for OpenAI, Claude and Gemini alike (parallel pages since 3.5.21: page 95 could be seen while 93/94 were still translating). Pages now translate strictly one at a time in order for every provider: a page is fully translated, saved and delivered before the next page starts, and the context tail chains from the previous page. (3) The tunnel dropping mid-book killed the translation. It now rebuilds itself - even when the using-tunnel flag was stale and the helper process dead, which the old forced-ensure mistook for "already up" - and the same page continues with a fresh engine on the correct route (a local engine stays direct to localhost with the tunnel only for the local service's upstream, on the same fixed port; other providers go through the new tunnel proxy), bounded to three recoveries per page so quota is never burned by an endless retry. The periodic monitor also no longer kills the tunnel under an in-flight request when its probe fails; if the tunnel is really dead the translation watchdog sees it and the rebuild-and-continue path handles it. No option was removed and settings/keys are untouched.

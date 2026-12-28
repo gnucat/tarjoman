@@ -147,7 +147,7 @@ class CoreUpdater:
                 opener = urllib.request.build_opener(
                     urllib.request.ProxyHandler({}), https)
             req = urllib.request.Request(
-                url, headers={"User-Agent": "kaman-ai-translator-updater",
+                url, headers={"User-Agent": "tarjoman-updater",
                               **(headers or {})})
             try:
                 with opener.open(req, timeout=timeout) as resp:

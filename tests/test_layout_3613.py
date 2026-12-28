@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import kaman_core as core
+import tarjoman_core as core
 
 
 def _span(text, x, y, size=11.0, font="Charis SIL Regular", flags=4, w=None):

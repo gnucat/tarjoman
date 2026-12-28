@@ -13,7 +13,7 @@ import tunnel
 
 def _manager():
     m = tunnel.TunnelManager.__new__(tunnel.TunnelManager)
-    m.bin_path = r"E:\Kaman AI Translator\Kaman AI Translator\vendor\aether\aether.exe"
+    m.bin_path = r"E:\Tarjoman\vendor\aether\aether.exe"
     m.proc = None
     m.vendor_dir = None
     m.on_log = None
@@ -21,7 +21,7 @@ def _manager():
     return m
 
 
-OWN = r"E:\Kaman AI Translator\Kaman AI Translator\vendor\aether\aether.exe"
+OWN = r"E:\Tarjoman\vendor\aether\aether.exe"
 KAMAND = r"E:\KamanTube\Kamand\resources\vendor\aether\aether.exe"
 
 
@@ -56,7 +56,7 @@ def test_kamand_aether_never_touched():
 
 def test_live_translator_parent_kept():
     n, _ = _reap([{"pid": 3000, "ppid": 4000, "exe": OWN}],
-                 {4000: "kaman-ai-translator-3.6.9.exe"})
+                 {4000: "tarjoman-ai-translator-3.6.9.exe"})
     assert n == 0
 
 

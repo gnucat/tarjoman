@@ -8,9 +8,13 @@ Rebuild the Python/PyQt6 codebase (~17.4k LOC source, ~13.7k LOC tests) in Rust,
 `tarjoman-app` / `tarjoman-cli`, the binary is `tarjoman`, `APP_NAME` is
 `tarjoman` (so the config folder is `%APPDATA%\tarjoman\` and
 `~/.config/tarjoman/`), and the env vars are `TARJOMAN_*` — with
-`KAMAN_CONFIG_DIR` still honoured as a fallback. The Python tree keeps its old
-names until it is retired (§5, M5). Two data-compatibility costs of the rename
-are recorded in D4 and §9.3.
+`KAMAN_CONFIG_DIR` still honoured as a fallback. **The Python tree was
+rebranded too** (see §9.5): `kaman_core.py` → `tarjoman_core.py`,
+`kaman-ai-translator.iss` → `tarjoman.iss`, every `KAMAN_*` var → `TARJOMAN_*`,
+and the prose in every doc. Six groups of names are deliberate hold-outs
+(the sibling app `Kamand`, the author and repo slug, the published installer's
+file name, `CHANGELOG.md`'s history, and the repo root directory) — listed in
+§9.5. Two data-compatibility costs of the rename are recorded in D4 and §9.3.
 
 Status: **Phase 1 in progress** — `tarjoman-core` is ~95% ported (20 top-level
 modules + the `engines` and `extract` slices, 28 files, 27,692 LOC, 404 tests
@@ -28,7 +32,7 @@ is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 a
 
 | Python | LOC | Role | Rust target |
 |---|---|---|---|
-| `kaman_core.py` | 6,233 | Qt-free core: config, DPAPI secrets, i18n message tables, 12 directions/prompts, chunking, context control, structure analysis, engines (Gemini / OpenAI-compatible / Anthropic), QC pipeline, output cleanup, page pipeline, PDF/EPUB extraction, glossary, JobStore, book export | `crates/tarjoman-core` (lib) |
+| `tarjoman_core.py` | 6,233 | Qt-free core: config, DPAPI secrets, i18n message tables, 12 directions/prompts, chunking, context control, structure analysis, engines (Gemini / OpenAI-compatible / Anthropic), QC pipeline, output cleanup, page pipeline, PDF/EPUB extraction, glossary, JobStore, book export | `crates/tarjoman-core` (lib) |
 | `translator_app_v3.py` | 6,344 | PyQt6 shell: main window, settings dialog (4 tabs), batch dialog, workers (QThread), theme/RTL, crash guard, cursor contract, connection pill, export UI | `crates/tarjoman-app` (bin) |
 | `tests/*.py` | ~13,700 | ~50 standalone `check()`-style test scripts (no pytest) | `cargo test` (unit + integration) |
 | docs / README / CHANGELOG / .iss / icon | — | User docs, installer, icon | Adapted (drop tunnel sections) |
@@ -72,15 +76,15 @@ doc comment and tests.
 
 ## 2. Target architecture
 
-Keep the existing **core / shell split** — `kaman_core.py` is already Qt-free,
+Keep the existing **core / shell split** — `tarjoman_core.py` is already Qt-free,
 which is exactly the seam that makes this rebuild tractable.
 
 ```
 tarjoman/
 ├── RUST-REBUILD-PLAN.md        this file
-├── kaman_core.py                Python tree — stays until parity (§5, M5)
+├── tarjoman_core.py             Python tree — stays until parity (§5, M5)
 ├── translator_app_v3.py
-├── kaman-ai-translator.iss
+├── tarjoman.iss
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
     ├── scripts/
@@ -301,7 +305,7 @@ stays until parity (§5, M5).
 | 6 | `translate_page` — the page pipeline | ✅ **M2 done** |
 | — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (405 `#[test]` run on Linux, 408 declared; integration scripts pending) |
 
-The core is functionally complete: every module of `kaman_core.py` has a Rust
+The core is functionally complete: every module of `tarjoman_core.py` has a Rust
 equivalent and the whole suite is green. What is left inside Phase 1 is the
 test-script port, and outside it M3–M5.
 
@@ -429,7 +433,7 @@ and maps a dropped sender to `Noop` for a window closed mid-task. `view.rs`
 `image` feature), the source text (right-aligned when RTL), and the translation
 panel, with every button locked per `setEnabled` semantics.
 
-What is ported: opening a book from the `rfd` pick (or `KAMAN_OPEN`, the env
+What is ported: opening a book from the `rfd` pick (or `TARJOMAN_OPEN`, the env
 seed used for screenshots), the page image / source-text toggle, page
 navigation with bound checks, translating the current page into the panel with
 `translate::translate_page`, storing it per page in the `JobStore`, the copy
@@ -443,7 +447,7 @@ Verified on screen in two configurations (`rust/docs/m3-book-ltr.png`,
 `m3-book-rtl.png`): a 6-page book opened, page 1 of 6 with Next enabled and
 Previous/Copy/Save locked, the page image rendering real content, the stats
 line, and the RTL run mirroring the workspace with the translation column
-first. The `KAMAN_OPEN` seed is untested on purpose — it reads process-global
+first. The `TARJOMAN_OPEN` seed is untested on purpose — it reads process-global
 env, which the parallel runner makes racy (§9.4 lesson 12).
 
 **Slice 3 — done.** `book.rs` (840) gained `WorkerEvent` (`Status` / `Partial` /
@@ -471,8 +475,8 @@ disabled state (§9.4 lesson 17).
 Verified on screen in two configurations (`rust/docs/m3-worker-ltr.png`,
 `m3-worker-rtl.png`): a worker parked on a black-hole proxy so the busy state is
 still on screen when the shot is taken — locked bars, the accent status line,
-the progress row and a live Cancel button, mirrored in the RTL run. `KAMAN_TRANSLATE`
-is the seed that starts the first translation alongside `KAMAN_OPEN` (§9.4
+the progress row and a live Cancel button, mirrored in the RTL run. `TARJOMAN_TRANSLATE`
+is the seed that starts the first translation alongside `TARJOMAN_OPEN` (§9.4
 lesson 14).
 
 One bug this slice fixed in **already-committed** code: `nav()` passed `copy_live`
@@ -524,8 +528,8 @@ panel carries a shadow; a Qt dialog gets both for free from the WM.
 Verified on screen in two configurations (`rust/docs/m3-batch-ltr.png`,
 `m3-batch-rtl.png`): the form up over a dimmed window in both directions, the
 range locked to the whole book with the from/to fields dark, and the RTL run
-mirroring the workspace under the same modal. `KAMAN_BATCH` is the seed that
-raises the dialog at boot alongside `KAMAN_OPEN` (§9.4 lesson 14). The suite is
+mirroring the workspace under the same modal. `TARJOMAN_BATCH` is the seed that
+raises the dialog at boot alongside `TARJOMAN_OPEN` (§9.4 lesson 14). The suite is
 now 36 app tests: nine in `batch.rs`, five in `dialogs.rs`, one in `book.rs`
 (the structure cache), and six shell-level ones covering the form→pending
 transition, the pause relabel and resume, the quota relaunch, the finished-run
@@ -587,7 +591,7 @@ functions: `open_settings` (L5205's seeding — load, seed the template, open),
 rebuilds every string and refreshes), `reset_settings` (L3893), `get_key`,
 `open_data_folder`, `open_in_browser` (the platform opener — `open` /
 `explorer` / `xdg-open`, where Qt's `QDesktopServices` ended up calling on X11
-and Wayland) and `seed_settings` (the `KAMAN_SETTINGS` boot seed).
+and Wayland) and `seed_settings` (the `TARJOMAN_SETTINGS` boot seed).
 
 **Seventeen fields are managed; the rest of `config.json` is not.** A save
 re-reads the config from disk and overwrites only the seventeen the dialog
@@ -619,8 +623,8 @@ Verified on screen in two configurations (`rust/docs/m3-settings-ltr.png`,
 in dark — the engine / model / quality / structure sections with the Gemini
 model default, the three structure checkboxes, the seeded template editor, and
 the three tab buttons with the active one accented. Both shots are cropped to
-the dialog, so the workspace behind is only partly visible. `KAMAN_SETTINGS`
-is the seed that raises it at boot alongside `KAMAN_OPEN` (§9.4 lesson 14).
+the dialog, so the workspace behind is only partly visible. `TARJOMAN_SETTINGS`
+is the seed that raises it at boot alongside `TARJOMAN_OPEN` (§9.4 lesson 14).
 The suite is now **43 app tests**: five in `main.rs` covering the open/seeding,
 the provider stash and the Anthropic gateway memory, the save's
 managed/unmanaged split and the template merge, the reset, and both validation
@@ -664,7 +668,7 @@ Python's (L5495) — no pass while one is in flight, no book, an invalid config,
 job already marked `ai`, nothing to analyse — and the sample it shows the model
 is `Book::ai_structure_sample` (L5510): the title/author line, the TOC, and
 `min(8, total_pages)` pages, capped at `AI_STRUCTURE_MAX_CHARS` (12,000,
-kaman_core.py L2648). Python ran it after opening a book (L5473/L5492) and
+tarjoman_core.py L2648). Python ran it after opening a book (L5473/L5492) and
 before a batch run (L5900); both call sites are here — `open_book`'s `Opened::
 Book` arm and `start_batch`, the latter gated on the form's structure box *and*
 `config.structure_ai`.
@@ -718,7 +722,7 @@ Verified on screen in two configurations (`rust/docs/m3-testconn-ltr.png`,
 `m3-testconn-rtl.png`): the settings dialog over a dimmed workspace in light and
 in dark, with the connection test's result on the dialog's own status line — the
 ❌ and the Gemini rejection message — and the button back to `تست اتصال`. The
-seed is `KAMAN_SETTINGS` alongside `KAMAN_OPEN` (§9.4 lesson 14); the test's
+seed is `TARJOMAN_SETTINGS` alongside `TARJOMAN_OPEN` (§9.4 lesson 14); the test's
 failure is the *real* one, because the fixture's key is not a live Gemini key.
 The suite is now **49 app tests**: six new — three in `main.rs` (the test
 button's validation branch, the AI pass marking its job and skipping a marked
@@ -871,8 +875,16 @@ Core is unchanged at **405**.
 gate: whole-book translation with no GUI.
 
 **M5 — Packaging, CI, docs, parity.**
-- Adapt `kaman-ai-translator.iss` (Inno Setup) to the `tarjoman` name and
-  binary; drop vendor Aether files.
+- Adapt `tarjoman.iss` (Inno Setup) to the `tarjoman` name and
+  binary; drop vendor Aether files. The *rename* half of this is already done
+  (§9.5) — what is left is pointing it at the Rust binary and dropping the
+  `vendor\aether\*` and `vendor\psiphon_*` `Source:` lines, which means a new
+  `MyAppExeName` / `OutputBaseFilename` and a new `AppId` decision (change it
+  and existing installs stop upgrading in place).
+- Decide whether the Rust install inherits the Python config folder
+  (`%APPDATA%\tarjoman\` now, vs the pre-rename `…\kaman-ai-translator\`).
+  Both trees read the same folder since §9.5, so a one-time copy or a
+  documented `TARJOMAN_CONFIG_DIR` is the whole job.
 - GitHub Actions on `windows-latest`: `cargo test` + `cargo build --release` +
   installer. The repo currently has no CI.
 - Strip tunnel sections from README / docs / CHANGELOG / THIRD_PARTY_NOTICES;
@@ -1215,19 +1227,22 @@ rather than hidden:
 Gaps opened by the Tarjoman rebrand (after M3 slice 8), recorded rather than
 hidden:
 
-- **A Python-written config is no longer picked up.** `APP_NAME` moved from
+- **A pre-rename config folder is not picked up.** `APP_NAME` moved from
   `kaman-ai-translator` to `tarjoman`, so the app reads
   `%APPDATA%\tarjoman\config.json` (Windows) or `~/.config/tarjoman/` (Linux)
-  where the Python app wrote to `…\kaman-ai-translator\`. The *shape* is still
+  where an older build wrote to `…\kaman-ai-translator\`. The *shape* is still
   identical — same prefixes, same profiles, same atomic write — so pointing
   `TARJOMAN_CONFIG_DIR` (or the still-honoured `KAMAN_CONFIG_DIR`) at the old
   folder works; nothing migrates on its own. Whether to copy or symlink the
-  folder once is an M5 packaging question, not a code one.
-- **A Python-encrypted Windows key no longer decrypts.** `DPAPI_ENTROPY` is
-  `tarjoman|dpapi|v3` where Python's was `kaman-ai-translator|dpapi|v3`, and
-  DPAPI mixes the entropy into the blob. The base64 path ignores entropy, so
+  folder once is an M5 packaging question, not a code one. **Since §9.5 the
+  Python tree uses the same folder**, so a current Python install and a current
+  Rust install read each other's config; only a *pre-rename* install is orphaned.
+- **A pre-rename Windows key no longer decrypts.** `DPAPI_ENTROPY` is
+  `tarjoman|dpapi|v3` where Python's used to be `kaman-ai-translator|dpapi|v3`,
+  and DPAPI mixes the entropy into the blob. The base64 path ignores entropy, so
   the Linux leg — the one CI exercises — is unaffected. Re-entering the key on
-  Windows fixes it; nothing reads the old entropy.
+  Windows fixes it; nothing reads the old entropy. Python's entropy was renamed
+  with it (§9.5), so a key saved by a *current* Python build does decrypt here.
 - **`KAMAN_CONFIG_DIR` is kept as a fallback**, checked after
   `TARJOMAN_CONFIG_DIR`, so a user who already exports the old variable keeps
   pointing the app at the same folder. Every other env var
@@ -1328,7 +1343,7 @@ Worth keeping, because they recurred:
     caught it the first time.
 14. **`cargo check` does not produce a binary.** Run `cargo build` before
     launching the app, or you screenshot a stale executable — it happened twice
-    here. Likewise a `KAMAN_OPEN` env seed is handy for screenshots but cannot
+    here. Likewise a `TARJOMAN_OPEN` env seed is handy for screenshots but cannot
     be tested: process-global env is racy under the parallel runner (§9.4
     lesson 10).
 15. **`mupdf::Document` is not `Send`.** The worker that translates a page
@@ -1529,7 +1544,7 @@ Worth keeping, because they recurred:
     dialog, and delegates the write to a `write_*` helper that takes the owned
     values. The guards and the writers are then unit-testable on their own; only
     the dialog itself is left to the manual pass. The same reasoning as lesson
-    14's `KAMAN_OPEN` seed: make the interactive half separable from the
+    14's `TARJOMAN_OPEN` seed: make the interactive half separable from the
     testable half.
 36. **`Group` passes every event to all its children, and a capture skips the
     widget.** `overlay::Group::update` has no early exit — each child sees the
@@ -1567,3 +1582,70 @@ Worth keeping, because they recurred:
     `use` paths, env vars, doc comments — was mechanical. The rule: after a
     sweep, grep for the old name and read every hit that is *not* a comment,
     because those are the ones that change behaviour.
+
+### 9.5 The Python tree is rebranded too
+
+The Rust sweep (§9.3) left the Python tree alone on the reasoning that it would
+be retired at M5. That reasoning was wrong in one direction and right in
+another: the Python app is still what the owner runs day to day, and a project
+that advertises itself as Tarjoman while its core module is `kaman_core.py` is
+half-renamed. So the Python tree was migrated in the same breath, one file at a
+time, re-grepping after each.
+
+**Renamed:**
+
+| Before | After | Notes |
+|---|---|---|
+| `kaman_core.py` | `tarjoman_core.py` | `git mv`; 38 importers updated (`import kaman_core as core`, `from kaman_core import (…)`, `mock.patch("kaman_core.time.sleep")`, and `tests/test_v3.py` L1298 which *opens the file by name*) |
+| `kaman-ai-translator.iss` | `tarjoman.iss` | `git mv`; `MyAppName` → `Tarjoman`, comment header → `tarjoman.iss` |
+| `APP_NAME` | `"tarjoman"` | the config folder moves to `%APPDATA%\tarjoman\` — same cost D4 records for Rust |
+| `_DPAPI_ENTROPY` | `b"tarjoman\|dpapi\|v3"` | same cost as Rust's `DPAPI_ENTROPY` |
+| `KAMAN_TEST_MODE` | `TARJOMAN_TEST_MODE` | 17 test files + both `_test_mode()` helpers |
+| `APP_DATA_FOLDER` (tunnel.py) | `"Tarjoman"` | the Aether identity folder moves with it, so the WARP identity re-registers on first run after upgrading |
+| `_kaman_align_hooked` / `_kaman_align_filter` | `_tarjoman_*` | `QSpinBox` attribute names, set and read in the same function |
+| `Local\KamanAITranslator.SingleInstance.*` | `Local\TarjomanAITranslator.*` | the single-instance mutex name; `test_identity_fallback_single_3510.py` L192 asserts the prefix, so it had to move with the code |
+| `setWindowTitle("kaman ai translator v…")` | `"tarjoman ai translator v…"` | and the Win32 `EnumWindows` prefix match at L6287, which is how the second instance finds the first |
+| `kaman-del-sidecar` (local_router.py) | `tarjoman-del-sidecar` | a scheduled-task name; `test_local_router_3417.py` L360/431/434 assert it, so code and test moved together |
+| `kaman-ai-translator-updater` (updater.py) | `tarjoman-updater` | a `User-Agent` |
+| `kaman-ai-translator` (scripts/fetch_aether.py) | `tarjoman` | a `User-Agent` |
+| `_TEST_CONFIG_BASE` prefix, 48 test temp-dir prefixes | `tarjoman-*` / `tarjoman_v*` | throwaway paths |
+| `kaman.exe` (test_tunnel_340.py fixture) | `tarjoman.exe` | throwaway path |
+| Persian `کمن` (this app) | `ترجمان` | two sites: `tunnel.py` L3's docstring and the "already running" message. `کمند`/`کمند` is the *other* app and is untouched |
+
+**Deliberate hold-outs** — a blind `kaman` → `tarjoman` would have corrupted
+each of these, so every non-comment hit was read:
+
+- **`Kamand` / `کمند` / `کمند` / `Kemand` / `KAMAND` / `KamanTube`** — a *different*
+  app the tunnel code compares against (its own Aether, its own port range
+  1819–1831). `test_stale_aether_3610.py`'s `KAMAND` const and
+  `test_kamand_aether_never_touched` are about that app, not this one.
+- **The author** — `Mohammad Hasan Kaman`, `github.com/Mohammad-Hasan-Kaman/…`,
+  `mhkaman.com`, and the repo slug `kaman-ai-translator` in every clone URL.
+  Renaming the slug would break every existing link.
+- **The published installer's file name** — `kaman-ai-translator-<version>-setup.exe`
+  and `MyAppExeName`/`OutputBaseFilename` inside `tarjoman.iss`. Those describe
+  the *PyInstaller* build, which is unchanged; the Rust installer is an M5 job.
+  `tunnel.py` L1907 therefore matches **both** parent prefixes
+  (`("kaman-ai-translator", "tarjoman")`) so a stale-named parent is still
+  recognised.
+- **`CHANGELOG.md`'s past entries.** Six hits, all history: four `Kamand`
+  references, plus `KAMAN_TEST_MODE` in 3.6.17's entry and `kaman-del-sidecar`
+  in an older one. Rewriting them would falsify what shipped. Instead an
+  **Unreleased** entry at the top records the rename and its three costs.
+- **The repo root directory** `/home/me/dev/kaman-ai-translator`. It is the Zed
+  project root; renaming it would move the project out from under the editor.
+- **`RUST-REBUILD-PLAN.md`'s Python line-number references** (e.g. "`kaman_core.py`
+  L2648") — the *name* was updated to `tarjoman_core.py`, the numbers are still
+  correct because the file's content did not move.
+
+**Verification, and its ceiling.** `pymupdf`, `PyQt6` and `pytest` are all
+absent from this Linux box, so the suite cannot be run whole here. What was run:
+`python3 -m compileall` over every `.py` (clean), a stubbed
+`import tarjoman_core` / `import tunnel` (confirming `APP_NAME`, `_DPAPI_ENTROPY`
+and `APP_DATA_FOLDER`), `tests/test_stale_aether_3610.py`'s 8 tests run through
+`unittest` (8/8, including the two that exercise the parent-prefix match), and
+`tests/test_tunnel_flags_359.py` (3/3) and `tests/test_model_discovery.py`
+(22/22) as plain scripts. `cargo test -p tarjoman-core --lib` stayed at **405**
+and `-p tarjoman-app` at **60**. The Qt-dependent scripts (`test_v3.py`,
+`test_close_368.py`, …) are compile-checked only — they need a Windows or a
+`pip install -r requirements.txt` pass to prove end to end.

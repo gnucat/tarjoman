@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_ui_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v340_ui_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -132,7 +132,7 @@ class NamesAndFreshness3418TestCase(unittest.TestCase):
                          "close must retry stop() once when it fails")
         event.accept.assert_called_once_with()
 
-import kaman_core as core
+import tarjoman_core as core
 import translator_app_v3 as ui
 
 _app = None

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-kaman_core — هستهٔ منطقی kaman ai translator نسخهٔ ۳ (بدون Qt).
+tarjoman_core — هستهٔ منطقی tarjoman ai translator نسخهٔ ۳ (بدون Qt).
 
 شامل: پیکربندی + رمزنگاری کلید API (DPAPI ویندوز)، پرامپت‌های دوطرفه،
 تکه‌تکه‌سازی خودکار، کنترل هوشمند کانتکست، تحلیل ساختار کتاب،
@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
-APP_NAME = "kaman-ai-translator"
+APP_NAME = "tarjoman"
 APP_VERSION = "3.6.18"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
@@ -407,7 +407,7 @@ CONFIG_DEFAULTS = {
     "gemini_fallback": True,     # fallback مدل جمینای مجاز ولی همیشه صریح گزارش می‌شود
 }
 
-_DPAPI_ENTROPY = b"kaman-ai-translator|dpapi|v3"
+_DPAPI_ENTROPY = b"tarjoman|dpapi|v3"
 _PREFIX_DPAPI = "dpapi:"
 _PREFIX_B64 = "b64:"
 
@@ -506,9 +506,9 @@ _TEST_CONFIG_BASE = None
 
 
 def _test_mode():
-    """True under a test runner or KAMAN_TEST_MODE=1 (same signal the
+    """True under a test runner or TARJOMAN_TEST_MODE=1 (same signal the
     local-router guard uses). The shipped app never sets either."""
-    return (os.environ.get("KAMAN_TEST_MODE") == "1"
+    return (os.environ.get("TARJOMAN_TEST_MODE") == "1"
             or "pytest" in sys.modules or "unittest" in sys.modules)
 
 
@@ -531,7 +531,7 @@ def config_dir():
             global _TEST_CONFIG_BASE
             if _TEST_CONFIG_BASE is None:
                 _TEST_CONFIG_BASE = tempfile.mkdtemp(
-                    prefix="kaman-translator-test-")
+                    prefix="tarjoman-translator-test-")
             base = _TEST_CONFIG_BASE
     folder = os.path.join(base, APP_NAME)
     try:

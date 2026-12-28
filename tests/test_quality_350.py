@@ -10,7 +10,7 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import kaman_core as core
+import tarjoman_core as core
 
 Z = "\u200c"
 

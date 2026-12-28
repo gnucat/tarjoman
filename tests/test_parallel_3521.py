@@ -1,7 +1,7 @@
 """3.5.21 parallel chunks; batch pages sequential since 3.6.18."""
 import os, time, json, threading
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-import kaman_core as core
+import tarjoman_core as core
 
 
 def _source(chars):

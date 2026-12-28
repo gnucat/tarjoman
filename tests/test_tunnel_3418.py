@@ -25,14 +25,14 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import tunnel
-import kaman_core as core
+import tarjoman_core as core
 import translator_app_v3 as ui
-from kaman_core import TranslationError
+from tarjoman_core import TranslationError
 
 
 class _MgrTestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3418_mgr_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3418_mgr_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)

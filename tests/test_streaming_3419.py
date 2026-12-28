@@ -13,7 +13,7 @@ import urllib.error
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-import kaman_core as core
+import tarjoman_core as core
 import tunnel as tunnel_mod
 
 

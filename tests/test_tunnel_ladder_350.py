@@ -25,7 +25,7 @@ import tunnel
 
 class _LadderCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v350_ladder_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v350_ladder_")
         self.logs = []
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),

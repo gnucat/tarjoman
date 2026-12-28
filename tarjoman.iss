@@ -1,4 +1,4 @@
-; Kaman AI Translator — Inno Setup 6 script
+; Tarjoman — Inno Setup 6 script
 ; Builds a classic installable setup.exe around the PyInstaller one-file build.
 ;
 ; Before compiling this script:
@@ -12,11 +12,11 @@
 ;
 ; Compile: open this file in the Inno Setup Compiler and press F9,
 ; or from a terminal:
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" kaman-ai-translator.iss
+;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" tarjoman.iss
 ;
 ; Output: installer-output\kaman-ai-translator-<version>-setup.exe
 
-#define MyAppName "Kaman AI Translator"
+#define MyAppName "Tarjoman"
 #define MyAppVersion "3.6.18"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"

@@ -9,7 +9,7 @@ from unittest import mock
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import kaman_core as core
+import tarjoman_core as core
 
 
 class CatalogHandler(BaseHTTPRequestHandler):

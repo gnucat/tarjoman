@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Kaman AI Translator bundles or references the following open-source
+Tarjoman AI Translator bundles or references the following open-source
 projects. Their licenses are reproduced below, and the unmodified source
 for each project is available at the linked repository. No source code of
 these projects was modified; the distributed executables are the official

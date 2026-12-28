@@ -5,8 +5,8 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import kaman_core as core
-from kaman_core import BaseEngine, CancelledError
+import tarjoman_core as core
+from tarjoman_core import BaseEngine, CancelledError
 
 
 def _cancel_after(seconds, flag):

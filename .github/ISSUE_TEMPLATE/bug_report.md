@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a problem with Kaman AI Translator
+about: Report a problem with Tarjoman AI Translator
 title: ""
 labels: bug
 ---

@@ -7,11 +7,11 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v310_reported_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v310_reported_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import kaman_core as core
+import tarjoman_core as core
 import translator_app_v3 as ui
 from PyQt6.QtCore import QThread, Qt
 from PyQt6.QtWidgets import QApplication, QLabel
@@ -269,7 +269,7 @@ class ReportedIssueTests(unittest.TestCase):
                     "test-key", "gemini-3.8-flash",
                     base_url=f"http://127.0.0.1:{port}",
                 )
-                with mock.patch("kaman_core.time.sleep"):
+                with mock.patch("tarjoman_core.time.sleep"):
                     ok, _message = engine.test()
             self.assertTrue(ok)
             self.assertTrue(seen)
@@ -345,7 +345,7 @@ class ReportedIssueTests(unittest.TestCase):
         engine.client.models.generate_content = mock.Mock(
             side_effect=[failure, failure, expected]
         )
-        with mock.patch("kaman_core.time.sleep"):
+        with mock.patch("tarjoman_core.time.sleep"):
             response = engine._call("prompt", None, False)
         self.assertIs(response, expected)
         self.assertEqual(engine.client.models.generate_content.call_count, 3)
@@ -359,7 +359,7 @@ class ReportedIssueTests(unittest.TestCase):
         engine.client.models.generate_content = mock.Mock(
             side_effect=[overloaded, expected]
         )
-        with mock.patch("kaman_core.time.sleep"):
+        with mock.patch("tarjoman_core.time.sleep"):
             response = engine._call("prompt", None, False)
         self.assertIs(response, expected)
         called_models = [call.kwargs["model"] for call in engine.client.models.generate_content.call_args_list]

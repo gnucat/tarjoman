@@ -1,6 +1,6 @@
 # Security and your API key
 
-Kaman AI Translator has no account system, no author server, and no
+Tarjoman AI Translator has no account system, no author server, and no
 telemetry. It cannot receive your API key, your password, or your
 books, because there is nowhere for them to be sent except the AI
 provider you configure yourself.
@@ -9,7 +9,7 @@ provider you configure yourself.
 
 - You enter your API key in the app's Settings. It is masked on screen
   and stored encrypted with Windows DPAPI, tied to your Windows user
-  account, in `%APPDATA%\kaman-ai-translator\config.json`. Settings
+  account, in `%APPDATA%\tarjoman\config.json`. Settings
   shows this folder and can open it, so you can inspect it yourself.
 - The key is sent only to the provider you configured (Gemini,
   Anthropic, or your OpenAI-compatible server), as part of requests

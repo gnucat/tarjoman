@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-kaman ai translator v3 — ترجمهٔ کتاب‌های PDF/EPUB با هوش مصنوعی.
+tarjoman ai translator v3 — ترجمهٔ کتاب‌های PDF/EPUB با هوش مصنوعی.
 
 نسخهٔ ۳ شامل:
   - ترجمه بین سه زبان (انگلیسی، فارسی، عربی) در همهٔ جهت‌ها
@@ -70,11 +70,11 @@ from PyQt6.QtGui import (
 )
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
-import kaman_core as core
+import tarjoman_core as core
 import local_router
 import tunnel
 import updater as updater_mod
-from kaman_core import (
+from tarjoman_core import (
     APP_VERSION, DIRECTIONS, CONFIG_DEFAULTS,
     TranslationError, CancelledError, QuotaExhaustedError,
     load_config, save_config, validate_config, make_engine, resource_path,
@@ -1365,12 +1365,12 @@ def align_spin_value_right(spin):
             pass  # اسپین حذف شده؛ فیلتر نباید کرش بسازد (3.6.14)
 
     _apply()
-    if not getattr(spin, "_kaman_align_hooked", False):
+    if not getattr(spin, "_tarjoman_align_hooked", False):
         spin.valueChanged.connect(_apply)
         filt = _SpinAlignFilter(_apply)
         spin.installEventFilter(filt)
-        spin._kaman_align_filter = filt  # نگه‌داشتن مرجع تا GC نزند
-        spin._kaman_align_hooked = True
+        spin._tarjoman_align_filter = filt  # نگه‌داشتن مرجع تا GC نزند
+        spin._tarjoman_align_hooked = True
 
 
 # ============================== تردها ==============================
@@ -1674,10 +1674,10 @@ class _TunnelRefreshWorker(QThread):
 
 
 def _local_router_disabled():
-    """True زیر test-runner (pytest/unittest) یا KAMAN_TEST_MODE=1 —
+    """True زیر test-runner (pytest/unittest) یا TARJOMAN_TEST_MODE=1 —
     تا تست‌های UI سرویس واقعی 9Router را لمس نکنند (مهاجرت sidecar و
     همگام‌سازی فقط در اجرای واقعی برنامه انجام می‌شود)."""
-    return (os.environ.get("KAMAN_TEST_MODE") == "1"
+    return (os.environ.get("TARJOMAN_TEST_MODE") == "1"
             or "pytest" in sys.modules or "unittest" in sys.modules)
 
 
@@ -4653,7 +4653,7 @@ class ModernTranslatorApp(QMainWindow):
 
     # ----------------------------- UI -----------------------------
     def init_ui(self):
-        self.setWindowTitle(f"kaman ai translator v{APP_VERSION}")
+        self.setWindowTitle(f"tarjoman ai translator v{APP_VERSION}")
         self.setWindowIcon(QIcon(resource_path("icon.png")))
         self.resize(1280, 880)
 
@@ -6196,7 +6196,7 @@ def _single_instance_mutex_name(profile_dir=None):
     folder = profile_dir or core.config_dir()
     key = os.path.normcase(os.path.abspath(folder))
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-    return f"Local\\KamanAITranslator.SingleInstance.{digest}"
+    return f"Local\\TarjomanAITranslator.SingleInstance.{digest}"
 
 
 def _acquire_single_instance():
@@ -6284,7 +6284,7 @@ def _activate_existing_instance():
                     user32.GetWindowTextW(
                         ctypes.c_void_p(hwnd), buf, length + 1)
                     if buf.value.lower().startswith(
-                            "kaman ai translator v"):
+                            "tarjoman ai translator v"):
                         found.append(hwnd)
                         return False
                 return True
@@ -6314,9 +6314,9 @@ def _show_already_running_message():
             None,
             "مترجم هوش مصنوعی کمن از قبل باز است؛ نمونهٔ دوم "
             "ساخته نشد.\n"
-            "Kaman AI Translator is already running; a second "
+            "Tarjoman AI Translator is already running; a second "
             "instance was not started.",
-            "Kaman AI Translator",
+            "Tarjoman AI Translator",
             0x00000040 | 0x00010000,  # MB_ICONINFORMATION | MB_SETFOREGROUND
         )
     except Exception:

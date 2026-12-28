@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Full test-suite for kaman ai translator v3 (offline; local mock HTTP for OpenAI engine)."""
+"""Full test-suite for tarjoman ai translator v3 (offline; local mock HTTP for OpenAI engine)."""
 import os
 import sys
 import json
@@ -12,7 +12,7 @@ import shutil
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 # پیکربندی/وضعیت کاملاً جدا از سیستم کاربر
-TEST_HOME = tempfile.mkdtemp(prefix="kaman_v3_tests_")
+TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v3_tests_")
 os.environ["APPDATA"] = TEST_HOME
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ریشهٔ پروژه
@@ -21,7 +21,7 @@ sys.path.insert(0, SRC)
 import pymupdf  # noqa: E402
 from PIL import Image  # noqa: E402
 
-import kaman_core as k  # noqa: E402
+import tarjoman_core as k  # noqa: E402
 import translator_app_v3 as t3  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
@@ -1295,7 +1295,7 @@ print("== R. دقت خواندن صفحه + کیفیت ترجمه + پاکساز
 import re as _re
 
 # (۱) بدون هشدار قدیمی fitz در منابع اصلی
-_src_core = open(os.path.join(SRC, "kaman_core.py"), encoding="utf-8").read()
+_src_core = open(os.path.join(SRC, "tarjoman_core.py"), encoding="utf-8").read()
 _src_app = open(os.path.join(SRC, "translator_app_v3.py"), encoding="utf-8").read()
 check("sources use pymupdf (no deprecated 'import fitz')",
       "import pymupdf" in _src_core

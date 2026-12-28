@@ -1,10 +1,10 @@
-![Kaman AI Translator](assets/translator-banner.jpg)
+![Tarjoman AI Translator](assets/translator-banner.jpg)
 
 <h2 align="center">Telegram channel: <a href="https://t.me/mohaka_programmer">@mohaka_programmer</a></h2>
 
 <p align="center"><strong>Video tutorial (Persian):</strong> <a href="https://youtu.be/7-6mN4oFBtQ">Watch on YouTube</a> · <strong>Persian tutorial on Telegram:</strong> <a href="https://t.me/mohaka_programmer/358">channel post</a></p>
 
-# Kaman AI Translator
+# Tarjoman AI Translator
 
 **Translate a whole PDF or EPUB book — one page or the entire book — between Persian, English, Arabic and French, using the AI provider you choose.**
 
@@ -16,7 +16,7 @@ sanctioned on your connection, the app's optional built-in secure
 connection reaches it for you — used only for this app's own provider
 requests. If your provider is reachable directly, it stays off.
 
-Kaman AI Translator is a Windows desktop app for long documents. A chat
+Tarjoman AI Translator is a Windows desktop app for long documents. A chat
 window loses context, drifts in terminology from chapter to chapter, and
 loses everything when it crashes. This app is built around those failure
 modes: it extracts the book's structure, translates section by section
@@ -124,7 +124,7 @@ Google/Anthropic sign-in goes.
 - **Your key stays on your computer.** You paste it into the app's
   Settings, where it is masked on screen and stored encrypted with
   Windows DPAPI, tied to your Windows user account, in
-  `%APPDATA%\kaman-ai-translator\`. Settings shows that exact folder
+  `%APPDATA%\tarjoman\`. Settings shows that exact folder
   and can open it for you. The key is never in the source code, never
   in a release, and never sent to the author — there is no author
   server to send it to, and the app contains no telemetry. (If
@@ -310,7 +310,7 @@ python translator_app_v3.py
 into `vendor/` and verifies its SHA-256; without it the app still
 runs, but the built-in secure connection has no core to start. The
 published Windows installer is built from this source with PyInstaller
-and Inno Setup (`kaman-ai-translator.iss`); the PyInstaller packaging
+and Inno Setup (`tarjoman.iss`); the PyInstaller packaging
 step itself is not scripted in this repository, so building the exact
 published installer from a fresh clone takes some manual setup. The
 bundled Aether/Psiphon binaries are the official, unmodified releases
@@ -318,7 +318,7 @@ of those projects (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## License
 
-Kaman AI Translator is free software under the
+Tarjoman AI Translator is free software under the
 [GNU General Public License v3.0](LICENSE) (GPL-3.0).
 Copyright (C) 2026 Mohammad Hasan Kaman.
 

@@ -13,10 +13,10 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("KAMAN_TEST_MODE", "1")
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="kaman-369-")  # forced: setdefault is a no-op on Windows (APPDATA always set) and let a test overwrite the real config (3.6.17)
+os.environ.setdefault("TARJOMAN_TEST_MODE", "1")
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="tarjoman-369-")  # forced: setdefault is a no-op on Windows (APPDATA always set) and let a test overwrite the real config (3.6.17)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import kaman_core as core
+import tarjoman_core as core
 
 
 def engine(allow_fallback=True, test_mode=True, model="gemini-4-hydrogen"):
@@ -45,7 +45,7 @@ class FallbackChain369(unittest.TestCase):
         expected = object()
         eng.client.models.generate_content = mock.Mock(
             side_effect=[api_error(503), api_error(504), expected])
-        with mock.patch("kaman_core.time.sleep") as sleep:
+        with mock.patch("tarjoman_core.time.sleep") as sleep:
             response = eng._call("prompt", None, False)
         self.assertIs(response, expected)
         self.assertEqual(called_models(eng), [

@@ -25,7 +25,7 @@ import tunnel
 
 class _Case(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v358_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v358_")
         self.logs = []
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
@@ -130,7 +130,7 @@ class TestLocalServerRefusedFast(unittest.TestCase):
         # 9Router down: connection refused is definitive; the test
         # used to take 46 s (4 retries with backoff).
         import urllib.error
-        import kaman_core as core
+        import tarjoman_core as core
         engine = core.OpenAICompatEngine(
             "http://localhost:20128/v1", "x", "opeeen")
         calls = []

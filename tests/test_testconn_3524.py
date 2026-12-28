@@ -2,13 +2,13 @@
 and bounded tunnel-lock wait; UI stays responsive while it runs."""
 import os, sys, tempfile, threading, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("KAMAN_TEST_MODE", "1")
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="kaman-3524-")  # forced: setdefault is a no-op on Windows (APPDATA always set) and let a test overwrite the real config (3.6.17)
+os.environ.setdefault("TARJOMAN_TEST_MODE", "1")
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="tarjoman-3524-")  # forced: setdefault is a no-op on Windows (APPDATA always set) and let a test overwrite the real config (3.6.17)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QTimer
 import translator_app_v3 as ui
-import kaman_core as core
+import tarjoman_core as core
 import tunnel
 
 _app = QApplication.instance() or QApplication([])

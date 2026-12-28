@@ -18,11 +18,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_tunnel_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v340_tunnel_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import kaman_core as core
+import tarjoman_core as core
 import tunnel
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -344,7 +344,7 @@ class TestProxyInjection(unittest.TestCase):
 
 class TestTunnelManagerModes(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_mgr_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v340_mgr_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -611,7 +611,7 @@ class TestAutoLadderFastFail(unittest.TestCase):
     rotate SNIs, and the Psiphon fallback keeps a 60 s reserve."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v345_fastfail_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v345_fastfail_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -753,7 +753,7 @@ class TestRefreshNoDeadlock(unittest.TestCase):
     must be re-entrant."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v346_refresh_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v346_refresh_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -800,7 +800,7 @@ class TestDirectTeardown(unittest.TestCase):
     AUTO = {"mode": "auto", "psiphon": True, "region": ""}
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v348_teardown_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v348_teardown_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1008,7 +1008,7 @@ class TestRecipeFirstLadder(unittest.TestCase):
     کشوری ← سایفون حفظ شود."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3410_recipe_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3410_recipe_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1116,14 +1116,14 @@ class TestStalePsiphonReap(unittest.TestCase):
     PS_CSV = ('"ProcessId","ParentProcessId","ExecutablePath"\r\n'
               '"1236","24896","C:\\Users\\Nik\\AppData\\Local\\Temp\\'
               '_MEI000069ac2\\vendor\\aether\\pt\\psiphon-tunnel-core.exe"\r\n'
-              '"2345","9999","C:\\Users\\Nik\\kaman-ai-translator\\vendor\\'
+              '"2345","9999","C:\\Users\\Nik\\tarjoman-ai-translator\\vendor\\'
               'aether\\pt\\psiphon-tunnel-core.exe"\r\n'
               '"3456","7777","C:\\Tools\\PattN\\psiphon-tunnel-core.exe"\r\n'
               '"4567","27504","C:\\Users\\Nik\\AppData\\Local\\Temp\\'
               '_MEI000069ac2\\vendor\\aether\\pt\\psiphon-tunnel-core.exe"\r\n')
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3411_reap_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3411_reap_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1247,7 +1247,7 @@ class TestFailureCooldown(unittest.TestCase):
     تازهٔ تنظیمات از مکث رد می‌شوند و لغو، مکث نمی‌سازد."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3412_cool_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3412_cool_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1374,7 +1374,7 @@ class TestNoConsoleWindow(unittest.TestCase):
     EXPECTED = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3414_nowin_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3414_nowin_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1523,7 +1523,7 @@ class TestProxyValidation(unittest.TestCase):
 
 class TestResolveProxy(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_resolve_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v340_resolve_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1620,7 +1620,7 @@ class TestProviderAwarePill(unittest.TestCase):
     مانیتور دوره‌ای هم دیگر geminiِ ثابت را نمی‌سنجد."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3416_pill_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3416_pill_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1687,7 +1687,7 @@ class _FakeAetherCase(unittest.TestCase):
     """Base for tests that really spawn the fake Aether binary."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_fake_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v340_fake_")
         self.vendor = _install_fake_aether(self.tmp)
         self.data = os.path.join(self.tmp, "data")
         self.mgr = tunnel.TunnelManager(vendor_dir=self.vendor,
@@ -1898,7 +1898,7 @@ class TestCleanShutdown3415(unittest.TestCase):
     نردبان می‌گفت بایستد، و باینری هم از داخل _MEI اجرا می‌شد."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3415_shutdown_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3415_shutdown_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
@@ -1911,7 +1911,7 @@ class TestCleanShutdown3415(unittest.TestCase):
         # نصب‌شده: کپیِ کنار exe بر _MEI می‌چربد. (مسیر مورد انتظار
         # را مثل خود کد می‌سازیم: abspath روی لینوکس «C:/…» را
         # نسبی می‌بیند.)
-        exe = os.path.join("C:" + os.sep, "App", "kaman.exe")
+        exe = os.path.join("C:" + os.sep, "App", "tarjoman.exe")
         installed = os.path.join(
             os.path.dirname(os.path.abspath(exe)),
             "vendor", "aether", "aether.exe")
@@ -1928,7 +1928,7 @@ class TestCleanShutdown3415(unittest.TestCase):
         expected = os.path.join(mei, "vendor", "aether", "aether.exe")
         with mock.patch.object(sys, "frozen", True, create=True), \
                 mock.patch.object(sys, "executable",
-                                  os.path.join(self.tmp, "kaman.exe")), \
+                                  os.path.join(self.tmp, "tarjoman.exe")), \
                 mock.patch.object(sys, "_MEIPASS", mei, create=True), \
                 mock.patch.object(
                     tunnel.os.path, "isfile",
@@ -2053,7 +2053,7 @@ class TestLocalTunnel3417(unittest.TestCase):
     LOCAL_BASE = "http://localhost:20128/v1"
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kaman_v3417_local_")
+        self.tmp = tempfile.mkdtemp(prefix="tarjoman_v3417_local_")
         self.mgr = tunnel.TunnelManager(
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)

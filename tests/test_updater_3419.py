@@ -322,7 +322,7 @@ def test_updater_vendor_dir_never_mei():
     try:
         tunnel_mod.sys.frozen = True
         tunnel_mod.sys.executable = os.path.join(
-            "installed", "kaman-ai-translator-3.4.19.exe")
+            "installed", "tarjoman-ai-translator-3.4.19.exe")
         tunnel_mod.sys._MEIPASS = os.path.join("temp", "_MEI123")
         assert manager.updater_vendor_dir() == os.path.abspath(
             os.path.join("installed", "vendor"))

@@ -357,7 +357,7 @@ class TestDeleteTask(unittest.TestCase):
             if argv[:2] == ["schtasks", "/query"]:
                 res.returncode = 0 if state["task"] else 1
             elif argv[:2] == ["schtasks", "/delete"]:
-                if argv[3] == "kaman-del-sidecar":
+                if argv[3] == "tarjoman-del-sidecar":
                     res.returncode = 0
                 else:
                     res.returncode = direct_rc
@@ -428,10 +428,10 @@ class TestDeleteTask(unittest.TestCase):
                    if c[:2] == ["schtasks", "/create"]]
         self.assertEqual(len(created), 1)
         self.assertIn("/it", created[0])
-        self.assertIn("kaman-del-sidecar", created[0])
+        self.assertIn("tarjoman-del-sidecar", created[0])
         helper_deleted = [c for c in calls
                           if c[:2] == ["schtasks", "/delete"]
-                          and "kaman-del-sidecar" in c]
+                          and "tarjoman-del-sidecar" in c]
         self.assertEqual(len(helper_deleted), 1)
 
     def test_elevated_helper_when_interactive_fails(self):

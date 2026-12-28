@@ -5,7 +5,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import kaman_core as core
+import tarjoman_core as core
 
 
 def test_gemini_429_stops_without_retry_or_fallback():
@@ -14,7 +14,7 @@ def test_gemini_429_stops_without_retry_or_fallback():
     engine = core.GeminiEngine("test-key", "gemini-4-hydrogen")
     failure = APIError(429, {"message": "RESOURCE_EXHAUSTED"})
     engine.client.models.generate_content = mock.Mock(side_effect=failure)
-    with mock.patch("kaman_core.time.sleep") as sleep:
+    with mock.patch("tarjoman_core.time.sleep") as sleep:
         try:
             engine._call("prompt", None, False)
             raise AssertionError("expected QuotaExhaustedError")
@@ -39,7 +39,7 @@ def test_anthropic_429_stops_without_retry():
 
     engine._opener = mock.Mock()
     engine._opener.open = fail
-    with mock.patch("kaman_core.time.sleep") as sleep:
+    with mock.patch("tarjoman_core.time.sleep") as sleep:
         try:
             engine._post({"model": "x", "messages": []})
             raise AssertionError("expected QuotaExhaustedError")

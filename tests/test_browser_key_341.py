@@ -20,11 +20,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
-_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v341_keypage_")
+_TEST_HOME = tempfile.mkdtemp(prefix="tarjoman_v341_keypage_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import kaman_core as core
+import tarjoman_core as core
 import tunnel
 import translator_app_v3 as ui
 
@@ -524,7 +524,7 @@ class TestChromeViaTunnelProxy(unittest.TestCase):
             f"http://127.0.0.1:{self.target.server_address[1]}/")
         self.proxy_url = (
             f"http://127.0.0.1:{self.proxy.server_address[1]}")
-        self.tmpdir = tempfile.mkdtemp(prefix="kaman_v341_chrome_")
+        self.tmpdir = tempfile.mkdtemp(prefix="tarjoman_v341_chrome_")
 
     def tearDown(self):
         self.target.shutdown()

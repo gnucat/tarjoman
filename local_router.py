@@ -350,7 +350,7 @@ def _delete_task(task):
             return True, "powershell"
     except Exception:
         pass
-    helper = "kaman-del-sidecar"
+    helper = "tarjoman-del-sidecar"
     for elevated, method in ((False, "helper-task"),
                              (True, "elevated-helper")):
         try:

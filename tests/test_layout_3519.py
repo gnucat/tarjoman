@@ -3,7 +3,7 @@ start, unified digits, bidi quote end, long-quote boundary."""
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import kaman_core as core
+import tarjoman_core as core
 
 SAMPLE = (
     "ولز در خودزندگی‌نامه‌اش از پدرش نوشته است.۱۰۰\n"

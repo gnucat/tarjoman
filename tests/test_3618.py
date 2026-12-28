@@ -27,18 +27,18 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("KAMAN_TEST_MODE", "1")
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="kaman-3618-")
+os.environ.setdefault("TARJOMAN_TEST_MODE", "1")
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="tarjoman-3618-")
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-import kaman_core as core
+import tarjoman_core as core
 import translator_app_v3 as ui
 import tunnel
-from kaman_core import TranslationError, QuotaExhaustedError
+from tarjoman_core import TranslationError, QuotaExhaustedError
 
 _app = QApplication.instance() or QApplication([])
 ARROW = Qt.CursorShape.ArrowCursor
@@ -253,7 +253,7 @@ class TestTunnelRecovery3618(unittest.TestCase):
             self._run(self._cfg(), quota)
 
     def test_rebuild_forced_clears_stale_dead_tunnel(self):
-        tmp = tempfile.mkdtemp(prefix="kaman-3618-mgr-")
+        tmp = tempfile.mkdtemp(prefix="tarjoman-3618-mgr-")
         mgr = tunnel.TunnelManager(data_dir=tmp)
         mgr.using_tunnel = True
         mgr.http_port = 1844
@@ -283,7 +283,7 @@ class TestTunnelRecovery3618(unittest.TestCase):
             tunnel_cfg={"mode": "direct"}))
 
     def test_monitor_never_kills_tunnel_during_translation(self):
-        tmp = tempfile.mkdtemp(prefix="kaman-3618-mon-")
+        tmp = tempfile.mkdtemp(prefix="tarjoman-3618-mon-")
         mgr = tunnel.TunnelManager(data_dir=tmp)
         mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
         mgr.last_ip = "1.2.3.4"
