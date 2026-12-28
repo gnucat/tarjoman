@@ -122,14 +122,17 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–7 done — the app
-        │   ├── src/main.rs   3,310  App/Message/update: window chrome, theme,
+        ├── kaman-app/              ← M3, slices 1–8 done — the app
+        │   ├── src/main.rs   3,452  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
         │   │                    thread and its event stream, cancel, status hide,
         │   │                    the batch state machine and its messages, the
         │   │                    settings dialog's messages and its save/reset,
-        │   │                    the connection test, the AI structure pass, and
-        │   │                    the three save-menu handlers
+        │   │                    the connection test, the AI structure pass, the
+        │   │                    three save-menu handlers, and the crash guard's
+        │   │                    shell-side catch (update, view, workers)
+        │   ├── src/crash.rs   222  the crash guard: crash.log in the config
+        │   │                    folder, the panic hook, the payload reader
         │   ├── src/book.rs   1,458  Book/PageJob: open, structure, navigation,
         │   │                    per-page translate worker, WorkerEvent and
         │   │                    WorkerHandles, stats, review, structure cache,
@@ -368,7 +371,8 @@ That spike window has since been replaced by the M3 slice-1 shell (§5); the
 findings above are what the shell is built on.
 
 **M3 — `kaman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines. **The
-weakest testability area** (§6). Slice order, and where each stands:
+weakest testability area** (§6). **All eight slices are done.** Slice order,
+and where each stands:
 
 | # | Slice | Status |
 |---|---|---|
@@ -379,7 +383,7 @@ weakest testability area** (§6). Slice order, and where each stands:
 | 5 | Settings dialog (3 tabs) + provider switching | ✅ **done** |
 | 6 | Connection test, cost dialog, quota guard, fallback | ✅ **done** |
 | 7 | Export UI, reviewed marks | ✅ **done** |
-| 8 | Worker lifecycle, crash guard, close semantics | ⬜ **next** |
+| 8 | Worker lifecycle, crash guard, close semantics | ✅ **done** |
 
 **Slice 1 — done.** `kaman-app` now holds `main.rs` (272), `view.rs` (274) and
 the generated `strings.rs` (790), plus `rust/scripts/gen_ui_strings.py` (187)
@@ -787,6 +791,68 @@ before the dialog, and the three writers writing their files and raising the
 right-titled notice) — plus the `book.rs` JPEG test above. Core is unchanged at
 **405**.
 
+**Slice 8 — done.** The crash guard, the worker's panic path, and close
+semantics — the last M3 slice. `kaman-app` gained `crash.rs` (222); `main.rs`
+(3,452) grew `catch_slot`, `guarded_view`, `WorkerOutcome` /
+`single_worker_done`, the two worker bodies' `catch_unwind`, and the six new
+tests' worth of guard wiring; `Cargo.toml` gained `chrono` (workspace, already
+resolved for the core's Windows secrets log, so no new crate in the tree).
+
+**One hook replaces Python's four.** Python's guard (`translator_app_v3.py`
+L88-164) installed three hooks — `sys.excepthook` for slot errors, a
+`threading.excepthook` for worker errors and a Qt message handler — each
+appending a timestamped line to `crash.log`, plus `faulthandler` for what a
+hook cannot catch. Rust's `std::panic::set_hook` runs *on the thread that
+panicked*, so one hook covers slot and worker panics alike, and
+`std::thread::current().name()` tells them apart the way Python's two hooks
+did. There is no Qt message handler to port: iced emits no Qt-style warnings.
+`crash::install(&Paths::default_paths())` is the first statement of `main()`,
+so a panic in `boot` or the first frame still leaves a trace.
+
+**The log needs no lock, and no traceback.** Python serialized open-then-write
+with `_CRASH_LOG_LOCK`; here the whole `"{stamp} {text}\n"` line is built and
+written by a single `write_all` under `O_APPEND`, so two threads cannot
+interleave inside it. `PanicHookInfo` carries no traceback, so the source
+`file:line` is appended instead — and `PanicHookInfo::location()` returns an
+`Option`, so a panic raised without a position writes the shorter form
+(§9.4 lesson 37). The payload is downcast to `&str`/`String` because
+`panic!("…")`, `unwrap` and slice indexing all panic with one; anything else
+reads as `"panic"`.
+
+**The real gap the slice closed: a worker that panics went silent.** PyQt's
+`QThread.finished` fired on an exception too, so the busy lock always lifted.
+A Rust worker thread that panics never sends its terminal event, so `app.busy`
+would stay set and the UI would be stranded locked forever. Both worker bodies
+now wrap their work in `catch_unwind` and report anyway: the single-page worker
+maps the payload through `single_worker_done` into a `Done(Err(...))` whose
+message *is* the panic text, and the batch worker sends a `Failed(...)` with the
+same. `crash` has already logged the full location by then, so the panel carries
+the readable half. The shell's `update` and view are guarded the same way —
+`catch_slot` returns `Task::none()` and `guarded_view` paints empty text — so an
+unwinding slot returns to the event loop instead of ending it.
+
+**Close is instant by construction, and that is the whole answer.** Python's
+`closeEvent` (L4336-4416) cancelled the workers, waited a bounded 0.6s,
+detached the settings dialog, moved still-running workers into
+`_DETACHED_WORKERS` with `setParent(None)` and a `deleteLater` on `finished`,
+and *then* quit — "close always works and is fast", because a `QThread`
+destroyed while running was a `qFatal`. In Rust the window closing ends the
+runtime, `run()` returns and `main` returns, so a detached
+`std::thread::spawn` thread is killed mid-flight and there is nothing to wait
+for or detach. What *does* have to hold is the reporting half: a worker still
+running when the receiver is gone sends into a dropped channel without
+panicking — `WorkerHandles::send` is `let _ = self.tx.unbounded_send(event)`
+and `blocking()` maps a dropped sender to `Message::Noop`. That is the Rust
+shape of the detach, and it is what `a_worker_reporting_after_the_receiver_
+dropped_is_quiet` pins.
+
+The suite is now **60 app tests**: six new, three in `crash.rs` (the log
+appends timestamped lines and creates its folder, the hook logs a caught panic
+with its payload and location, and `reason` reads the payload types a Rust
+panic actually carries) and three in `main.rs` (the unwinding slot is caught,
+the panicking worker still reports its failure, and the late report is quiet).
+Core is unchanged at **405**.
+
 **M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
 
@@ -805,7 +871,7 @@ gate: whole-book translation with no GUI.
 - **Core:** headless unit tests, 405 today (408 declared — three are
   `cfg(windows)` and have never compiled here). Tests live in-crate
   (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
-  check itself against Python continuously. The app's own suite is 54.
+  check itself against Python continuously. The app's own suite is 60.
 - **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
   side builds `PageDict` fixtures by hand instead, so layout rules are exercised
   without a real PDF. Real fixture books are still worth committing for M5.
@@ -1093,6 +1159,43 @@ recorded rather than hidden:
   bar says `structure_ai_failed` and nothing else, so the reason is lost. The
   same is true of the quota/failure message boxes, which carry the body Python
   built but not the engine's detail.
+
+Gaps opened by M3 slice 8 (the crash guard and close semantics), recorded
+rather than hidden:
+
+- **There is no bounded close wait, because there is nothing to wait for.**
+  Python's `closeEvent` cancelled the workers and waited up to 0.6s for them to
+  land before quitting, and moved the survivors into `_DETACHED_WORKERS` with a
+  `deleteLater` on `finished` — a `QThread` destroyed while running was a
+  `qFatal`, so the detach was load-bearing. Here the window closing ends the
+  runtime and `run()` returns, so a detached `std::thread::spawn` worker is
+  killed mid-flight and close is instant by construction. The cost is that a
+  batch run in flight when the window closes **stops** rather than finishing
+  its page; Python could let a near-complete page finish. There is no cheap way
+  back without a second runtime or a shared thread pool, and the run's stored
+  pages are already on disk, so "Resume" picks it up.
+- **No `deleteLater` analogue exists.** A dropped `JoinHandle` never destroys
+  its thread, and there is no "destroyed while running" `qFatal` to defend
+  against. The only thing that has to hold is that a worker still reporting into
+  a dropped channel does not panic — which `WorkerHandles::send` and
+  `blocking()` already guarantee, and which one new test pins (§9.4 lesson 38).
+- **A panicking worker shows its payload on the panel; Python showed nothing.**
+  `on_page_failed` writes the failure text, so a page that panics now reads
+  `page blew up` in the output panel and lifts the busy lock. Python's
+  `_excepthook` logged the traceback and left the panel silent, so this is a
+  deliberate improvement — the panel says what happened rather than freezing.
+  The full `file:line` is in `crash.log` either way.
+- **`_qt_message_handler` has no counterpart.** It logged Qt's warning /
+  critical / fatal lines into `crash.log`; iced emits no Qt-style messages, so
+  the hook that would carry them does not exist. A future `iced` diagnostic
+  channel would be the place to hang one.
+- **The connection test's worker has no `catch_unwind`.** `blocking()` wraps the
+  engine call in `Task::perform`, whose receiver maps a dropped sender to
+  `Message::Noop` but has no panic slot — so a panicking `Engine::test()` ends
+  the runtime rather than reporting, and `app.test.done` stays false. Python had
+  the same hole (its `ApiTestWorker` had no excepthook either, and a raise there
+  killed the program). Left as-is deliberately: adding a third catch shape for
+  one caller is not worth the indirection, and the crash log still records it.
 
 ### 9.4 Porting-process lessons
 
@@ -1399,3 +1502,20 @@ Worth keeping, because they recurred:
     instead of opening and immediately closing. It is also why the backdrop sits
     at `index() = 0.0` — a `Group` sorts and updates by index, so the backdrop
     gets the event before the menu's own list can select an item.
+37. **A panic's metadata is not the shape you remember.** Three traps in one
+    slice, each costing a compile or a test cycle. `PanicHookInfo::location()`
+    returns `Option<&Location>`, not `&Location` — a panic raised without a
+    source position has no `file:line`, and calling `.file()` on the `Option`
+    is E0599. `std::thread::current().name()` borrows a temporary, so a
+    `let thread = current().name().unwrap_or("main")` in the same statement is
+    E0716 — bind the thread first. And `File::write_all` needs `use
+    std::io::Write;` in scope: it is a trait method, not an inherent one.
+38. **`&dyn Any + Send` does not take a `&Box<dyn Any + Send>`.** Deref
+    coercion would have to go `Box<dyn Any + Send>` → `dyn Any + Send`
+    *then* unsize to `dyn Any` — two coercions, and rustc chains neither, so the
+    call silently downcasts the *box* and reads `"panic"` where the payload was
+    a string. The fix is a `&dyn Any` parameter (the `Send` bound is not needed
+    to *read* a payload) plus `.as_ref()` at each call site. The test that
+    caught it asserted on the payload text rather than on "it did not panic",
+    which is the general shape of lesson 1: the assertion has to be on the value
+    the user sees.

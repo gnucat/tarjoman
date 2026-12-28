@@ -2409,6 +2409,7 @@ dependencies = [
 name = "kaman-app"
 version = "3.7.0"
 dependencies = [
+ "chrono",
  "iced",
  "iced_core",
  "kaman-core",

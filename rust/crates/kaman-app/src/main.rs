@@ -18,6 +18,7 @@
 
 mod batch;
 mod book;
+mod crash;
 mod dialogs;
 mod save_menu;
 mod settings;
@@ -69,6 +70,25 @@ where
         Ok(value) => to_message(value),
         Err(_) => Message::Noop,
     })
+}
+
+/// The page worker's outcome — its `Result`, wrapped in the panic slot
+/// [`std::panic::catch_unwind`] adds. Spelled out once because clippy's
+/// `type_complexity` fires on the nested shape otherwise.
+type WorkerOutcome = Result<Result<Translated, kaman_core::Error>, Box<dyn std::any::Any + Send>>;
+
+/// The single-page worker's outcome, panic included — [`catch_slot`]'s worker
+/// counterpart. A panicking page still reports, so `on_page_failed` lifts the
+/// busy lock and shows the payload as the failure text, instead of the shell
+/// stranding `busy` forever: Python's `QThread.finished` fired on an exception
+/// too (the crash guard's whole point, L88-164).
+fn single_worker_done(outcome: WorkerOutcome) -> WorkerEvent {
+    match outcome {
+        Ok(inner) => WorkerEvent::Done(inner),
+        Err(payload) => {
+            WorkerEvent::Done(Err(kaman_core::Error::msg(crash::reason(payload.as_ref()))))
+        }
+    }
 }
 
 /// `TEST_TIMEOUT_S` (L2072) — the connection test's soft cap, in seconds.
@@ -570,7 +590,33 @@ fn apply_direction(app: &mut App) {
     app.refresh();
 }
 
+/// The crash guard's shell half (slice 8): run one message through
+/// [`update_inner`] and keep the event loop alive if the slot panics. Python's
+/// `_excepthook` (L120) logged the exception and let the app continue; the
+/// panic hook has already logged this one to `crash.log`, so the catch arm only
+/// has to hand back an empty task.
+fn catch_slot(f: impl FnOnce() -> Task<Message>) -> Task<Message> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(task) => task,
+        Err(_) => Task::none(),
+    }
+}
+
 fn update(app: &mut App, message: Message) -> Task<Message> {
+    catch_slot(move || update_inner(app, message))
+}
+
+/// The view's crash guard: a panicking layout draws an empty window rather than
+/// ending the program — the same contract as [`catch_slot`]. The panic hook has
+/// logged the reason to `crash.log`.
+fn guarded_view(app: &App) -> iced::Element<'_, Message> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| view::view(app))) {
+        Ok(element) => element,
+        Err(_) => iced::widget::text("").into(),
+    }
+}
+
+fn update_inner(app: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::OpenBook => {
             // rfd's native dialog on all three platforms. Parsing happens on
@@ -1023,11 +1069,18 @@ fn translate_current_page(app: &mut App) -> Task<Message> {
     app.cancel = Some(handles.cancel_flag());
 
     std::thread::spawn(move || {
-        let result = book::page_translation(job, Some(&handles));
+        // A panicking worker still reports, so the shell lifts its busy lock
+        // instead of stranding it: Python's `QThread.finished` fired on an
+        // exception too (the crash guard's point, L88-164), and [`crash`] has
+        // already logged the full panic. The payload rides out as the failure
+        // text via [`single_worker_done`].
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            book::page_translation(job, Some(&handles))
+        }));
         // Drop the worker's sender *after* the result, so the stream ends once
         // `Done` has been delivered — `Task::run` finishes when the receiver
         // sees all senders gone.
-        handles.send(WorkerEvent::Done(result));
+        handles.send(single_worker_done(outcome));
     });
 
     // `Task::run` maps every event to a message; the stream ends when the
@@ -1328,7 +1381,16 @@ fn launch_pending(app: &mut App) -> Task<Message> {
     }
 
     std::thread::spawn(move || {
-        batch::batch_translation(job, Arc::clone(&handles));
+        // As with the single-page worker: a panicking run still reports, so the
+        // shell idles instead of stranding the busy lock. `batch_translation`
+        // sends its own Finished/Quota/Failed on the normal paths; this fires
+        // only when it panics before any of them, and [`crash`] has logged it.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            batch::batch_translation(job, Arc::clone(&handles));
+        }));
+        if let Err(payload) = outcome {
+            handles.send(BatchEvent::Failed(crash::reason(payload.as_ref())));
+        }
     });
 
     Task::run(rx, Message::BatchEvent)
@@ -2200,7 +2262,10 @@ fn open_in_browser(target: &str) {
 }
 
 fn main() -> iced::Result {
-    iced::application(boot, update, view::view)
+    // The crash guard goes up before the runtime, so a panic in `boot` or the
+    // first frame still lands in `crash.log` (slice 8).
+    crash::install(&Paths::default_paths());
+    iced::application(boot, update, guarded_view)
         .title(|_: &App| format!("kaman ai translator v{}", env!("CARGO_PKG_VERSION")))
         .theme(|app: &App| app.iced_theme())
         .subscription(|_app: &App| iced::system::theme_changes().map(Message::SystemTheme))
@@ -3306,5 +3371,82 @@ mod tests {
             "the box names the file: {:?}",
             message.body
         );
+    }
+
+    // --- the crash guard and the worker's panic path (M3 slice 8) ---
+
+    /// `catch_slot` (the shell's guard) and the worker's `catch_unwind`: an
+    /// unwinding slot or view returns to the event loop instead of ending it,
+    /// and a non-panicking one is passed straight through. Neither may leak the
+    /// unwind into iced's runtime.
+    #[test]
+    fn a_panicking_slot_is_caught_and_the_shell_stays_up() {
+        // A slot that returns a task passes it through untouched.
+        assert_eq!(catch_slot(Task::none).units(), 0);
+        // A slot that panics is caught; the shell carries on with a no-op task.
+        assert_eq!(
+            catch_slot(|| panic!("boom in a slot")).units(),
+            0,
+            "the unwind was caught, not escaped"
+        );
+    }
+
+    /// `single_worker_done` — the worker half of the guard. A page whose work
+    /// panics still reports `Done`, so `on_page_failed` lifts the busy lock and
+    /// shows the payload, instead of the shell stranding `busy` forever the way
+    /// it would if the worker died silent.
+    #[test]
+    fn a_panicking_worker_still_reports_its_failure() {
+        // A panic carrying a string payload reaches the panel as that text.
+        let outcome: WorkerOutcome = Err(Box::new("page blew up") as Box<dyn std::any::Any + Send>);
+        match single_worker_done(outcome) {
+            WorkerEvent::Done(Err(err)) => {
+                assert_eq!(err.message(), "page blew up");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // A non-string payload has no readable form, so the literal stands in —
+        // the full `file:line` is in crash.log either way.
+        let outcome: WorkerOutcome = Err(Box::new(42u8));
+        match single_worker_done(outcome) {
+            WorkerEvent::Done(Err(err)) => assert_eq!(err.message(), "panic"),
+            other => panic!("{other:?}"),
+        }
+
+        // The normal paths pass their `Result` straight through.
+        let outcome: WorkerOutcome = Ok(Ok(Translated {
+            text: "ترجمه".to_string(),
+            context_tail: "tail".to_string(),
+            source: Some("source".to_string()),
+        }));
+        match single_worker_done(outcome) {
+            WorkerEvent::Done(Ok(translated)) => assert_eq!(translated.text, "ترجمه"),
+            other => panic!("{other:?}"),
+        }
+        let outcome: WorkerOutcome = Ok(Err(kaman_core::Error::msg("quota")));
+        match single_worker_done(outcome) {
+            WorkerEvent::Done(Err(err)) => assert_eq!(err.message(), "quota"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Python's `closeEvent` (L4336-4416) detached the still-running workers
+    /// rather than dropping them with the window, because a `QThread` destroyed
+    /// while running was a `qFatal`. In Rust the window closing ends the
+    /// runtime and `run()` returns — a detached `std::thread::spawn` thread is
+    /// killed mid-flight by construction, so there is no wait and no detach to
+    /// do. What *does* have to hold is the reporting half: a worker still
+    /// running when the receiver is gone sends into a dropped channel without
+    /// panicking, and the shell never hears from it again.
+    #[test]
+    fn a_worker_reporting_after_the_receiver_dropped_is_quiet() {
+        let (handles, rx) = WorkerHandles::channel();
+        drop(rx);
+
+        // Neither send panics: `unbounded_send` reports the dropped receiver as
+        // an `Err`, and `WorkerHandles::send` swallows it.
+        handles.send(WorkerEvent::Status("page 1".to_string()));
+        handles.send(WorkerEvent::Done(Err(kaman_core::Error::msg("late"))));
     }
 }
