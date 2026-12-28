@@ -49,7 +49,10 @@
 //! - **`get_pixmap(matrix=fitz.Matrix(1.3, 1.3))`** is
 //!   [`Matrix::new_scale(1.3, 1.3)`](mupdf::Matrix); the pixels are handed back
 //!   as a PNG via [`image::ImageEncoder`] because the caller (the vision route)
-//!   wants bytes, not a `fz_pixmap`.
+//!   wants bytes, not a `fz_pixmap`. [`PdfPage::page_jpeg_at`] is the same
+//!   render re-encoded as a JPEG for the HTML export (MuPDF-rs has no JPEG
+//!   format, so `image`'s encoder does it), and `PdfDoc` implements
+//!   [`crate::export::PageImage`] on top of it.
 //! - `doc.page_count` is `mupdf`'s `Document::page_count() -> Result<i32>`; the
 //!   Python `try/except` around it becomes a `Result` on
 //!   [`PdfDoc::page_count`].
@@ -302,6 +305,20 @@ impl crate::context::BookSource for PdfDoc {
     }
 }
 
+/// The HTML export's page image: [`PdfPage::page_jpeg_at`] at
+/// [`RENDER_SCALE`] (1.3×), matching PyMuPDF's `_page_image_data_uri`, which
+/// rasterised at `Matrix(1.3, 1.3)` and encoded at quality 78. A page that
+/// cannot be loaded or rendered — or that encodes to nothing — degrades to a
+/// text-only section, exactly like Python's `except Exception` path.
+impl crate::export::PageImage for PdfDoc {
+    fn page_jpeg(&self, page: i64) -> Option<Vec<u8>> {
+        if page < 0 {
+            return None;
+        }
+        self.page(page as usize).ok()?.page_jpeg_at(RENDER_SCALE)
+    }
+}
+
 /// Walk an outline depth-first, PyMuPDF order.
 fn flatten_outline(nodes: &[mupdf::Outline], level: i64, out: &mut Vec<crate::context::TocEntry>) {
     for node in nodes {
@@ -398,6 +415,59 @@ impl PdfPage {
         let mut buf = std::io::Cursor::new(Vec::new());
         pixmap.write_to(&mut buf, mupdf::ImageFormat::PNG).ok()?;
         Some(buf.into_inner())
+    }
+
+    /// [`PdfPage::page_png`] at an explicit scale, encoded as a **JPEG** —
+    /// the form the HTML export inlines (`page_image_data_uri`), at PyMuPDF's
+    /// `jpg_quality=78`.
+    ///
+    /// MuPDF-rs has no JPEG `ImageFormat`, so the pixels go through the
+    /// `image` crate's encoder: the same library the vision route decodes
+    /// with. Python's `except Exception: tobytes("png")` fallback becomes
+    /// `None` here — a page that will not encode simply loses its `<img>`.
+    ///
+    /// The pixmap is alpha-stripped (`device_rgb`, `alpha=false`) because
+    /// JPEG has no alpha channel; the stride's row padding (MuPDF pads
+    /// rows to a multiple of 4 bytes) is dropped the same way, row by row.
+    pub fn page_jpeg_at(&self, scale: f32) -> Option<Vec<u8>> {
+        let pixmap = self
+            .page
+            .to_pixmap(
+                &Matrix::new_scale(scale, scale),
+                &Colorspace::device_rgb(),
+                false,
+                true,
+            )
+            .ok()?;
+        let width = pixmap.width() as usize;
+        let height = pixmap.height() as usize;
+        let stride = pixmap.stride() as usize;
+        let components = pixmap.n() as usize;
+        let samples = pixmap.samples();
+
+        let row_len = width * components;
+        let packed: Vec<u8> = if stride == row_len {
+            samples.to_vec()
+        } else {
+            let mut rows = Vec::with_capacity(height);
+            for row in samples.chunks(stride).take(height) {
+                rows.extend_from_slice(&row[..row_len.min(row.len())]);
+            }
+            rows
+        };
+
+        let mut out: Vec<u8> = Vec::new();
+        let mut encoder = image::jpeg::JPEGEncoder::new_with_quality(&mut out, 78);
+        encoder
+            .encode(
+                &packed,
+                width as u32,
+                height as u32,
+                image::ColorType::RGB(8),
+            )
+            .ok()?;
+        drop(encoder);
+        Some(out)
     }
 
     /// `extract_page_structured(page_obj, source_path=None)`.

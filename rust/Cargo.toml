@@ -52,6 +52,12 @@ iced = { version = "0.14", default-features = false, features = [
     # Linux leg never learns the scheme changed (D1, §4).
     "linux-theme-detection",
 ] }
+# Custom widgets (the save menu, §5 slice 7) need the traits `iced` hides:
+# `Widget`, `Tree`, `Overlay`, `Layout`, `renderer::Style` and friends live in
+# `iced_core`, and `iced::widget` re-exports only `iced_widget`'s and
+# `iced_runtime`'s widgets. The same crate version as `iced` — `iced_core` is
+# what `iced` itself depends on, so the types unify.
+iced_core = "0.14"
 rfd = "0.18"
 
 [profile.release]

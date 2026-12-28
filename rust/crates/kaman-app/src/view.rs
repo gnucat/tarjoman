@@ -252,6 +252,15 @@ fn nav(app: &App) -> Element<'_, Message> {
     // translation runs (L5684).
     let copy_live = has_book && !app.busy && app.translation_enabled();
 
+    // `btn_save` (L4710): enabled with a book and nothing running — the same
+    // guard as Copy's. The menu pops from it (`save_menu.rs`), and a modal
+    // covers the window, so the menu only opens with none up.
+    let save_live = has_book && !app.busy;
+    let modal_up = app.message.is_some()
+        || app.batch.dialog.is_some()
+        || app.batch.cost.is_some()
+        || app.settings.is_some();
+
     hbar(
         app,
         vec![
@@ -280,8 +289,12 @@ fn nav(app: &App) -> Element<'_, Message> {
                 TooltipPosition::Top,
             )
             .into(),
-            // `btn_save` is slice 7 (export).
-            button(text(s("save"))).into(),
+            crate::save_menu::MenuButton::new(
+                actionable(button(text(s("save"))), Message::SaveMenuToggle, !save_live).into(),
+                app.save_menu && !modal_up,
+                crate::save_menu::options(),
+            )
+            .into(),
             actionable(
                 button(text(s("translate_page"))),
                 Message::TranslatePage,

@@ -19,11 +19,12 @@
 mod batch;
 mod book;
 mod dialogs;
+mod save_menu;
 mod settings;
 mod strings;
 mod view;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -174,6 +175,11 @@ pub struct App {
     /// L5985) and the user may turn pages while it works. So the lock is a
     /// separate flag the single-page path raises and the batch path clears.
     pub nav_locked: bool,
+    /// Whether the save menu is up — `btn_save.setMenu` (L4710). The popup is
+    /// a widget overlay, not a window, so the app owns the flag: the backdrop
+    /// publishes [`Message::SaveMenuToggle`] and the select handler closes it
+    /// on activation, exactly as `QMenu` hides itself.
+    pub save_menu: bool,
     /// `settings_dialog` (L2596) — the modal settings form, open while
     /// `Some`. It is a field rather than a `BatchState` sibling because it is
     /// the one dialog that outlives the batch (Python keeps it on the shell, so
@@ -360,6 +366,12 @@ pub enum Message {
     TgtLang(LangCode),
     ViewSource,
     Reviewed(bool),
+    /// `btn_save`'s dropdown (L4710): the backdrop publishes this on a press
+    /// anywhere or Escape; the view builds the menu-button from `app.save_menu`.
+    SaveMenuToggle,
+    /// One of the menu's three actions — `0` page TXT, `1` book Markdown,
+    /// `2` book HTML (the order of Python's `save_menu`).
+    SaveMenuSelect(usize),
 }
 
 impl App {
@@ -387,6 +399,7 @@ impl App {
             status_epoch: 0,
             batch: BatchState::default(),
             nav_locked: false,
+            save_menu: false,
             settings: None,
             test: None,
             ai_structure: None,
@@ -862,6 +875,28 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             app.refresh();
             Task::none()
+        }
+
+        // --- the save menu (M3 slice 7) ---
+        Message::SaveMenuToggle => {
+            // The menu pops up from an *enabled* `btn_save` (L4710), so the
+            // toggle only fires with a book and nothing running — the same
+            // guard `nav()` puts on the button. A backdrop press on the open
+            // menu takes the same route and closes it.
+            if app.book.is_some() && !app.busy {
+                app.save_menu = !app.save_menu;
+            }
+            Task::none()
+        }
+        Message::SaveMenuSelect(index) => {
+            // `QMenu` hides itself on activation, before the handler runs.
+            app.save_menu = false;
+            match index {
+                0 => save_current_page(app),
+                1 => save_book_markdown(app),
+                2 => save_book_html(app),
+                _ => Task::none(),
+            }
         }
 
         // --- the batch dialog (M3 slice 4) ---
@@ -1466,6 +1501,200 @@ fn idle_after_batch(app: &mut App) {
     if let Some(book) = app.book.as_mut() {
         app.stats = book.stats();
         app.file_name = Some(book.label());
+    }
+}
+
+/// One of the export handlers' `QMessageBox` notices: a title from the string
+/// table and an already-formatted body.
+fn notice(app: &mut App, title_key: &str, body: String) -> Task<Message> {
+    app.message = Some(MessageBox {
+        title: strings::s(title_key),
+        body,
+    });
+    Task::none()
+}
+
+/// `_translation_active` (L6077): the batch worker is running and not paused.
+///
+/// `handles.is_some()` stands in for "the worker exists" — it is dropped when
+/// the run ends — and a paused worker still counts as inactive, matching the
+/// `not w.isPaused()` in the Python guard. Only ever read while the button is
+/// enabled, so the two are equivalent in practice; this keeps the guard honest.
+fn translation_active(app: &App) -> bool {
+    app.batch
+        .handles
+        .as_ref()
+        .is_some_and(|handles| !handles.is_paused())
+}
+
+/// `_source_name`'s `splitext(basename(current_file or "book"))[0]`: the file
+/// stem without the extension, for the default export file names. A name with
+/// no extension is its own stem; the lossy fallback matches `Book::label`.
+fn stem_of(name: &str) -> String {
+    let stem = std::path::Path::new(name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned());
+    stem.unwrap_or_else(|| name.to_string())
+}
+
+/// `save_current_page` (L6079): export the current page's translation as TXT.
+///
+/// The guard runs first (`not job or not job.get(current_page)`), then the
+/// busy check — in Python's order — and only then the file dialog. The write
+/// half is [`write_page`], split out so the tests can drive it without `rfd`
+/// blocking on a user.
+fn save_current_page(app: &mut App) -> Task<Message> {
+    // Owned copies first: `job.get` clones, and `label()` already owns.
+    let (source, page, text, direction) = match app.book.as_ref() {
+        Some(book) => {
+            let page = book.current_page();
+            match book.job.get(page as i64) {
+                Some(text) => (
+                    book.label(),
+                    page as i64,
+                    text,
+                    app.config.direction.clone(),
+                ),
+                None => {
+                    return notice(app, "save_title", strings::s("save_first_page"));
+                }
+            }
+        }
+        None => return notice(app, "save_title", strings::s("save_first_page")),
+    };
+    if translation_active(app) {
+        return notice(app, "save_title", strings::s("export_busy"));
+    }
+
+    let stem = stem_of(&source);
+    let name = format!("{stem}_page{}.txt", page + 1);
+    let picked = rfd::FileDialog::new()
+        .set_title(strings::s("save_page_title"))
+        .set_file_name(name)
+        .add_filter("Text", &["txt"])
+        .save_file();
+    let Some(path) = picked else {
+        return Task::none();
+    };
+    write_page(app, &source, page, &text, &path, &direction)
+}
+
+/// The write half of [`save_current_page`], with the dialog already answered.
+fn write_page(
+    app: &mut App,
+    source: &str,
+    page: i64,
+    text: &str,
+    path: &Path,
+    direction: &str,
+) -> Task<Message> {
+    match kaman_core::export::export_page_text(text, source, page, path, direction) {
+        Ok(()) => notice(
+            app,
+            "save_title",
+            strings::s_fmt("saved_msg", &[("path", &path.to_string_lossy())]),
+        ),
+        Err(err) => notice(
+            app,
+            "save_title",
+            strings::s_fmt("save_error", &[("detail", err.message())]),
+        ),
+    }
+}
+
+/// `save_book_markdown` (L6110): export the whole book as Markdown.
+fn save_book_markdown(app: &mut App) -> Task<Message> {
+    let (source, count, direction) = match app.book.as_ref() {
+        Some(book) => (book.label(), book.job.count(), app.config.direction.clone()),
+        None => (String::new(), 0, app.config.direction.clone()),
+    };
+    if count == 0 {
+        return notice(app, "save_title", strings::s("save_none"));
+    }
+    if translation_active(app) {
+        return notice(app, "save_title", strings::s("export_busy"));
+    }
+
+    let stem = stem_of(&source);
+    let name = format!("{stem}_translated.md");
+    let picked = rfd::FileDialog::new()
+        .set_title(strings::s("save_book_title"))
+        .set_file_name(name)
+        .add_filter("Markdown", &["md"])
+        .save_file();
+    let Some(path) = picked else {
+        return Task::none();
+    };
+    write_markdown(app, &source, &path, &direction)
+}
+
+/// The write half of [`save_book_markdown`], with the dialog already answered.
+fn write_markdown(app: &mut App, source: &str, path: &Path, direction: &str) -> Task<Message> {
+    let outcome = app
+        .book
+        .as_ref()
+        .map(|book| kaman_core::export::export_markdown(&book.job, source, path, direction));
+    match outcome {
+        Some(Ok(())) => notice(
+            app,
+            "save_title",
+            strings::s_fmt("saved_msg", &[("path", &path.to_string_lossy())]),
+        ),
+        Some(Err(err)) => notice(
+            app,
+            "save_title",
+            strings::s_fmt("save_error", &[("detail", err.message())]),
+        ),
+        None => Task::none(),
+    }
+}
+
+/// `save_book_html` (L6136): export the whole book as one self-contained HTML
+/// file with inlined page images.
+///
+/// The directory comes from `getExistingDirectory` (`html_dir_title`), and the
+/// success/failure boxes carry `html_title` rather than `save_title` — the
+/// `save_none` guard keeps `save_title`, exactly as Python had it.
+fn save_book_html(app: &mut App) -> Task<Message> {
+    let (source, count, direction) = match app.book.as_ref() {
+        Some(book) => (book.label(), book.job.count(), app.config.direction.clone()),
+        None => (String::new(), 0, app.config.direction.clone()),
+    };
+    if count == 0 {
+        return notice(app, "save_title", strings::s("save_none"));
+    }
+    if translation_active(app) {
+        // The HTML handler's busy box carries `html_title`, not `save_title`
+        // (L6143) — the one asymmetry in the three handlers.
+        return notice(app, "html_title", strings::s("export_busy"));
+    }
+
+    let picked = rfd::FileDialog::new()
+        .set_title(strings::s("html_dir_title"))
+        .pick_folder();
+    let Some(out_dir) = picked else {
+        return Task::none();
+    };
+    write_html(app, &source, &out_dir, &direction)
+}
+
+/// The write half of [`save_book_html`], with the dialog already answered.
+fn write_html(app: &mut App, source: &str, out_dir: &Path, direction: &str) -> Task<Message> {
+    let outcome = app.book.as_ref().map(|book| {
+        kaman_core::export::export_html(&book.job, &book.doc, source, out_dir, direction)
+    });
+    match outcome {
+        Some(Ok(path)) => notice(
+            app,
+            "html_title",
+            strings::s_fmt("html_done", &[("path", &path.to_string_lossy())]),
+        ),
+        Some(Err(err)) => notice(
+            app,
+            "html_title",
+            strings::s_fmt("save_error", &[("detail", err.message())]),
+        ),
+        None => Task::none(),
     }
 }
 
@@ -2962,5 +3191,120 @@ mod tests {
 
         let _ = update(&mut app, Message::MessageBoxOk);
         assert!(app.message.is_none(), "OK dismissed it");
+    }
+
+    /// `btn_save`'s menu pops from an *enabled* button (L4710): the toggle is
+    /// a no-op with no book, and flips the flag with one.
+    #[test]
+    fn the_save_menu_toggles_only_with_a_book() {
+        let (_guard, _paths) = pin_config_base();
+        let mut app = App::from_config(Config {
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        });
+        // No book: the guard (`book.is_some() && !busy`) holds it shut.
+        let _ = update(&mut app, Message::SaveMenuToggle);
+        assert!(!app.save_menu, "no book, no menu");
+    }
+
+    /// …and with a book, the toggle opens and closes it — the backdrop's
+    /// press and Escape both route through [`Message::SaveMenuToggle`].
+    #[test]
+    fn the_save_menu_toggles_with_a_book_open() {
+        let (mut app, _guard) = batch_app("toggle.pdf");
+        let _ = update(&mut app, Message::SaveMenuToggle);
+        assert!(app.save_menu, "the menu is up");
+        let _ = update(&mut app, Message::SaveMenuToggle);
+        assert!(!app.save_menu, "…and the next press closes it");
+    }
+
+    /// The three handlers' guards, in Python's order: the page export wants a
+    /// translated current page (`save_first_page`), the whole-book exports want
+    /// at least one stored page (`save_none`). All three fire *before* the
+    /// file dialog, so `rfd` is never reached here.
+    #[test]
+    fn the_export_guards_fire_before_the_file_dialog() {
+        let (mut app, _guard) = batch_app("guards.pdf");
+
+        // Page export on a page with no translation.
+        let _ = update(&mut app, Message::SaveMenuSelect(0));
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("save_title"));
+        assert_eq!(message.body, strings::s("save_first_page"));
+
+        // Whole-book Markdown on an empty job.
+        let _ = update(&mut app, Message::SaveMenuSelect(1));
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("save_title"));
+        assert_eq!(message.body, strings::s("save_none"));
+
+        // …and the HTML export's `save_none` guard keeps `save_title`, the one
+        // asymmetry in the three handlers (its busy/error boxes use
+        // `html_title`, checked by the write tests below).
+        let _ = update(&mut app, Message::SaveMenuSelect(2));
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("save_title"));
+        assert_eq!(message.body, strings::s("save_none"));
+
+        // The select closed the menu either way — `QMenu` hides on activation.
+        assert!(!app.save_menu);
+    }
+
+    /// The three writers, driven directly (the file dialogs are skipped: `rfd`
+    /// blocks on a user). Each writes its file under the pinned base and raises
+    /// the right-titled notice — `saved_msg` for TXT/Markdown, `html_done`
+    /// under `html_title` for the HTML book.
+    #[test]
+    fn the_export_writers_write_their_files_and_notice() {
+        let (mut app, _guard) = batch_app("writers.pdf");
+        let (source, direction) = {
+            let book = app.book.as_ref().expect("a book");
+            (book.label(), app.config.direction.clone())
+        };
+        // Two stored pages, so the whole-book exports have content.
+        {
+            let book = app.book.as_mut().expect("a book");
+            book.job.set(0, "page zero");
+            book.job.set(1, "page one");
+        }
+        let base = app.paths.base().to_path_buf();
+
+        // The page TXT: BOM + header, and the `saved_msg` box names the path.
+        let txt = base.join("page.txt");
+        let _ = write_page(&mut app, &source, 0, "page zero", &txt, &direction);
+        assert!(txt.is_file(), "the TXT was written");
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("save_title"));
+        assert!(
+            message.body.contains(&txt.to_string_lossy().to_string()),
+            "the box names the file: {:?}",
+            message.body
+        );
+
+        // The whole-book Markdown.
+        let md = base.join("book.md");
+        let _ = write_markdown(&mut app, &source, &md, &direction);
+        assert!(md.is_file(), "the Markdown was written");
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("save_title"));
+        assert!(message.body.contains(&md.to_string_lossy().to_string()));
+
+        // The HTML book: one `index.html` in the chosen directory, under
+        // `html_title` — the asymmetry the guard test above does not reach.
+        let out_dir = base.join("html");
+        let _ = write_html(&mut app, &source, &out_dir, &direction);
+        assert!(
+            out_dir.join("index.html").is_file(),
+            "the HTML book was written"
+        );
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("html_title"));
+        assert!(
+            message
+                .body
+                .contains(&out_dir.join("index.html").to_string_lossy().to_string()),
+            "the box names the file: {:?}",
+            message.body
+        );
     }
 }

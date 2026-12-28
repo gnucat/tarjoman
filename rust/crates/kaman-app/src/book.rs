@@ -1266,6 +1266,30 @@ mod tests {
         }
     }
 
+    /// The HTML export's page images: [`PdfDoc`] implements
+    /// [`kaman_core::export::PageImage`], and a fixture page renders to a
+    /// real JPEG (a JPEG's first bytes are `FF D8`), not to the `None` a
+    /// broken render would produce. A page past the end degrades to `None`
+    /// rather than panicking.
+    #[test]
+    fn sample_pages_render_to_jpegs_for_the_html_export() {
+        use kaman_core::export::PageImage as _;
+
+        let dir = std::env::temp_dir().join(format!("kaman-app-jpeg-{}", std::process::id()));
+        let path = sample_book(&dir, "jpeg.pdf", 2);
+        let doc = PdfDoc::open(&path).expect("the fixture opens");
+        for index in 0..2 {
+            let jpeg = doc
+                .page_jpeg(index)
+                .unwrap_or_else(|| panic!("page {index} must render"));
+            assert!(
+                jpeg.starts_with(&[0xFF, 0xD8]),
+                "page {index} is not a JPEG"
+            );
+        }
+        assert!(doc.page_jpeg(9).is_none(), "a page past the end is None");
+    }
+
     /// [`AI_STRUCTURE_SAMPLE_PAGES`] is Python's `min(8, len(pages))` (L5510):
     /// a long book's sample is capped, and a short one yields all of it.
     #[test]

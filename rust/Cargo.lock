@@ -2410,6 +2410,7 @@ name = "kaman-app"
 version = "3.7.0"
 dependencies = [
  "iced",
+ "iced_core",
  "kaman-core",
  "rfd",
  "serde_json",

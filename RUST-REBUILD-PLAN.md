@@ -106,7 +106,8 @@ kaman-ai-translator/
         │       ├── export.rs      859  TXT (BOM) / Markdown / HTML
         │       ├── extract/
         │       │   ├── mod.rs   1,239  3.6.13 layout engine + classification
-        │       │   ├── pdf.rs     738  mupdf edge, table markdown
+        │       │   ├── pdf.rs     869  mupdf edge, table markdown, page_jpeg_at
+        │       │   │                    (+ impl PageImage — the HTML export)
         │       │   └── epub.rs  2,090  _XhtmlBlocks, native XHTML
         │       ├── _regexprobe.rs 105  regex-vs-re facts (§9)
         │       ├── engines/        ← M1, done
@@ -121,14 +122,15 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–6 done — the app
-        │   ├── src/main.rs   2,966  App/Message/update: window chrome, theme,
+        ├── kaman-app/              ← M3, slices 1–7 done — the app
+        │   ├── src/main.rs   3,310  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
         │   │                    thread and its event stream, cancel, status hide,
         │   │                    the batch state machine and its messages, the
         │   │                    settings dialog's messages and its save/reset,
-        │   │                    the connection test and the AI structure pass
-        │   ├── src/book.rs   1,434  Book/PageJob: open, structure, navigation,
+        │   │                    the connection test, the AI structure pass, and
+        │   │                    the three save-menu handlers
+        │   ├── src/book.rs   1,458  Book/PageJob: open, structure, navigation,
         │   │                    per-page translate worker, WorkerEvent and
         │   │                    WorkerHandles, stats, review, structure cache,
         │   │                    ai_structure_sample, location_retry, PageAction
@@ -139,13 +141,17 @@ kaman-ai-translator/
         │   │                    three panes, provider stash/reload, the
         │   │                    Anthropic gateway memory, template editors,
         │   │                    the Test/Cancel connection button
+        │   ├── src/save_menu.rs 355 the btn_save dropdown: a custom menu-button
+        │   │                    widget (Tooltip's delegation pattern) over
+        │   │                    iced's overlay::menu, with a backdrop that
+        │   │                    closes it on any press or Escape
         │   ├── src/dialogs.rs  543  the modals: the whole-book form, the
         │   │                    Anthropic cost question and the QMessageBox
         │   │                    notice (QDialog port), plus the shared
         │   │                    overlay/panel helpers
-        │   ├── src/view.rs     640  the bars + workspace, page image/text and
+        │   ├── src/view.rs     653  the bars + workspace, page image/text and
         │   │                    translation panels, status and progress bars,
-        │   │                    the modal Stack (init_ui port)
+        │   │                    the modal Stack, the save menu button (init_ui)
         │   ├── src/strings.rs  832  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
@@ -372,8 +378,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 | 4 | Batch dialog + batch worker (pause/resume/cancel) | ✅ **done** |
 | 5 | Settings dialog (3 tabs) + provider switching | ✅ **done** |
 | 6 | Connection test, cost dialog, quota guard, fallback | ✅ **done** |
-| 7 | Export UI, reviewed marks | ⬜ **next** |
-| 8 | Worker lifecycle, crash guard, close semantics | ⬜ |
+| 7 | Export UI, reviewed marks | ✅ **done** |
+| 8 | Worker lifecycle, crash guard, close semantics | ⬜ **next** |
 
 **Slice 1 — done.** `kaman-app` now holds `main.rs` (272), `view.rs` (274) and
 the generated `strings.rs` (790), plus `rust/scripts/gen_ui_strings.py` (187)
@@ -704,6 +710,83 @@ sample cap, `structure_auto` gating the local analysis, and
 one in `kaman-core`'s `context.rs` (`structure_shape` reading the six fields and
 tolerating junk). Core is **405**.
 
+**Slice 7 — done.** The export UI, and the last of the three save actions. Two
+pieces, only one of which needed building: `kaman-app` gained `save_menu.rs`
+(355), and `main.rs` (3,310) grew `App::save_menu`, two messages and their arms,
+and eight free functions. `view.rs` (653) replaced the `btn_save` placeholder
+with the menu button. `extract/pdf.rs` (869) gained `page_jpeg_at` and the
+`impl PageImage for PdfDoc`, and `book.rs` (1,458) the test that exercises it.
+
+**The reviewed marks were already done.** The slice's second half — `chk_reviewed`,
+`Message::Reviewed`, the `rev=` stats counter — landed in slice 2 and is verified
+in place (`Book::is_reviewed`/`set_reviewed`, the stats line). Nothing was built
+for it here; it is recorded as done so the slice's scope is honest.
+
+**`btn_save` is a custom widget, because iced has no menu button.** Python's is
+a `QPushButton` with a three-item `QMenu` (L4710): save the current page as
+TXT, the whole book as Markdown, the whole book as self-contained HTML. iced
+0.14's `overlay::menu` is the option list the `pick_list` draws with, but there
+is no button-with-popup, so `save_menu.rs` builds one — modelled on `iced_widget`'s
+own `Tooltip`, delegating the content (the button) through `tree.children[0]`
+and raising the menu as an overlay. The menu is `overlay::menu` itself, so its
+look follows the theme's extended palette in both colour schemes; its width is
+fixed at 280px because the renderer measures no paragraphs and the three labels
+are bounded strings in all three UI languages (§9.4 lesson 33).
+
+**Closing is a backdrop, and the capture order is what makes it a toggle.** A
+transparent full-window `Overlay` sits *under* the menu (`index() = 0.0`, and a
+`Group` updates children in index order): any press inside the window, or
+Escape, publishes `SaveMenuToggle` and *captures* the event. Because iced
+updates overlays before the widget tree and a captured event never reaches it,
+a press on the button itself is taken by the backdrop and the button never sees
+it — so its release arm publishes nothing and the menu toggles exactly once
+instead of open-then-straight-closed. A press on a menu item fires both the
+backdrop's close and the menu's select (toggle, then run), which is the right
+net effect. `App::save_menu` is the model-side flag; `QMenu` hiding itself on
+activation is `app.save_menu = false` at the top of the select arm.
+
+**Two concrete types, on purpose.** The widget is concrete over `crate::Message`
+because it *constructs* the toggle and select messages — a generic `Message`
+could not name their variants (the first compile error this slice hit). And it
+is concrete over `iced::Renderer` (tiny-skia) because the menu's `.font()` needs
+`iced_core::Font: Into<<Renderer as text::Renderer>::Font>`, unprovable for an
+arbitrary renderer, and the content `Element` is tied to the default renderer
+anyway. `iced` hides the core traits behind its `widget` module, so the workspace
+gained an `iced_core = "0.14"` dependency — the same crate version `iced`
+resolves to, so every type unifies (§9.4 lesson 33). The menu's style class also
+has to live in the widget's `State`, not a local: the overlay the menu returns
+borrows it, and a local is dropped before the runtime is done (§9.4 lesson 34).
+
+**The three handlers are Python's, guards first.** `save_current_page`
+(L6079), `save_book_markdown` (L6110) and `save_book_html` (L6136) each run
+their guard — the page export wants a translated current page (`save_first_page`),
+the whole-book exports want at least one stored page (`save_none`) — then the
+busy check, and only then the `rfd` dialog. Each handler is *split* so the write
+half (`write_page` / `write_markdown` / `write_html`) is testable without `rfd`
+blocking on a user (§9.4 lesson 35): the guard and the owned copies out of
+`app.book` happen first, the dialog second, the export and its `QMessageBox`
+notice third. The HTML handler keeps Python's one asymmetry — its `save_none`
+guard carries `save_title` while its busy and error boxes carry `html_title`.
+`_source_name` is `Book::label()` (the file's own name) and `_translation_active`
+is `handles.is_some() && !is_paused()` — defensive only, since `btn_save` is
+disabled during any busy.
+
+**The HTML export needed a core seam.** `export_html` takes a `doc:
+&impl PageImage`, and `PageImage` has had a `NoImages` stand-in since Phase 1;
+what was missing was a real document. `extract/pdf.rs` gained `page_jpeg_at`
+(rendering a page at `RENDER_SCALE = 1.3` to JPEG) and `impl PageImage for
+PdfDoc`, so the app's `book.doc` satisfies the trait and the single-file HTML
+book carries its page images. `book.rs`'s
+`sample_pages_render_to_jpegs_for_the_html_export` is the first test to drive it.
+
+Verified on screen is **deferred** to the live-app pass (§5, the screenshot
+negotiation of lesson 32) — the menu's look and the backdrop's close are the
+one things a unit test cannot see. The suite is now **54 app tests**: four new,
+all in `main.rs` (the toggle with and without a book, the three guards firing
+before the dialog, and the three writers writing their files and raising the
+right-titled notice) — plus the `book.rs` JPEG test above. Core is unchanged at
+**405**.
+
 **M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
 
@@ -722,7 +805,7 @@ gate: whole-book translation with no GUI.
 - **Core:** headless unit tests, 405 today (408 declared — three are
   `cfg(windows)` and have never compiled here). Tests live in-crate
   (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
-  check itself against Python continuously. The app's own suite is 49.
+  check itself against Python continuously. The app's own suite is 54.
 - **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
   side builds `PageDict` fixtures by hand instead, so layout rules are exercised
   without a real PDF. Real fixture books are still worth committing for M5.
@@ -861,6 +944,8 @@ Gaps opened by M3 slice 1 (the shell), recorded rather than hidden:
 - **`btn_save` is a plain button.** Python's is a `QPushButton` with a
   three-item `QMenu` (save page / Markdown / HTML). iced's `dropdown` is not a
   button-with-menu, so the menu waits for slice 7 (export UI).
+  *(Closed by slice 7: `save_menu.rs` is a custom menu-button widget over
+  iced's `overlay::menu`, with a backdrop that closes it.)*
 - **The settings button is a no-op** until slice 5 owns the dialog; it exists
   so the header layout is faithful. *(Closed by slice 5.)*
 - **The status and progress bars are absent** — they appear with the workers in
@@ -1268,3 +1353,49 @@ Worth keeping, because they recurred:
     launched by its own `setsid … &` survives. `xdotool` is not installed —
     `python3-Xlib`'s `Xlib.ext.xtest.fake_input` drives the clicks, at *root*
     coordinates, and the scroll wheels are `detail` 4 (up) and 5 (down).
+33. **`iced` hides the core traits, so a custom widget needs `iced_core`.**
+    `iced::widget` is `iced_widget::*` + `iced_runtime::widget::*` with the
+    `core`/`graphics`/`renderer` modules *hidden*, so `Widget`, `widget::Tree`,
+    `tree::{State, Tag}`, `Operation`, `layout::{Limits, Node}`, the `Overlay`
+    trait, `Clipboard`, `Shell`, `Layout` and `renderer::Style` are all
+    unreachable through `iced`. They live in `iced_core` — the same crate
+    version `iced` itself depends on (`iced::core` = `iced_runtime::core` =
+    `iced_core`), so adding `iced_core = "0.14"` to the workspace unifies every
+    type. The trap is that the *paths* differ: `State`/`Tag` are at
+    `iced_core::widget::tree`, `Group`/`Overlay`/`Element` at
+    `iced_core::overlay`, `Style` at `iced_core::renderer`, and `iced::renderer`
+    is a private re-export. A widget that constructs its own `Message` variants
+    must also be concrete over the app's `Message`, not generic — a type
+    parameter cannot name variants — and concrete over `iced::Renderer`, because
+    `overlay::menu`'s `.font()` needs `Font: Into<<Renderer as text::Renderer>::Font>`,
+    unprovable generically. And `overlay::menu`'s default width is `0.0` — a
+    zero-width menu is invisible, so `.width(...)` is not optional.
+34. **An overlay that borrows a local dies with it.** `overlay::menu::Menu::new`
+    takes its style class *by reference*, and the `overlay::Element` the menu
+    returns borrows that reference — so a `let class = …` inside `Widget::overlay`
+    is dropped before the runtime is done with the element (`E0515`). The widget
+    tree is the only thing that outlives the call: it is reconciled across
+    frames, and the overlay is only ever used within one. Store the class in the
+    widget's `State` (which `State::new` requires to be `'static` — a boxed
+    `fn` item is) and borrow it from there; the three state fields are disjoint,
+    so the shared borrow of the class alongside the mutable ones of the menu and
+    hover index is fine.
+35. **`rfd` blocks on a user, so split every dialog handler in two.** The file
+    pickers (`save_file` / `pick_folder`) wait for the user, which a test cannot
+    answer — driving one from a test hangs the suite. Each save handler therefore
+    runs its guards and copies what it needs out of `app` first, opens the
+    dialog, and delegates the write to a `write_*` helper that takes the owned
+    values. The guards and the writers are then unit-testable on their own; only
+    the dialog itself is left to the manual pass. The same reasoning as lesson
+    14's `KAMAN_OPEN` seed: make the interactive half separable from the
+    testable half.
+36. **`Group` passes every event to all its children, and a capture skips the
+    widget.** `overlay::Group::update` has no early exit — each child sees the
+    event — and `iced_runtime` updates overlays *before* the widget tree, so an
+    overlay that `capture_event()`s prevents the root widget's `update` for that
+    event entirely. That is what makes the save menu's backdrop a true toggle:
+    the backdrop takes the press on the button and captures it, the button never
+    sees the press, its release arm publishes nothing, and the menu opens once
+    instead of opening and immediately closing. It is also why the backdrop sits
+    at `index() = 0.0` — a `Group` sorts and updates by index, so the backdrop
+    gets the event before the menu's own list can select an item.
