@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- **README:** the YouTube tutorial link is gone; "Building from source"
+  became "Running on each OS (Rust)" — a per-platform guide (Windows /
+  macOS / Linux / headless CLI), a "The port: Kaman → Tarjoman" section,
+  and a "Tuned for local LLMs" section.
 - **Rust rebuild (plan: `RUST-REBUILD-PLAN.md`).** The app is being
   ported from Python/PyQt6 to Rust/iced under `rust/`: `tarjoman-core`
   (a port of `tarjoman_core.py`, 405 tests), `tarjoman-app` (the iced

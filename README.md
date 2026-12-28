@@ -2,7 +2,7 @@
 
 <h2 align="center">Telegram channel: <a href="https://t.me/mohaka_programmer">@mohaka_programmer</a></h2>
 
-<p align="center"><strong>Video tutorial (Persian):</strong> <a href="https://youtu.be/7-6mN4oFBtQ">Watch on YouTube</a> · <strong>Persian tutorial on Telegram:</strong> <a href="https://t.me/mohaka_programmer/358">channel post</a></p>
+<p align="center"><strong>Persian tutorial on Telegram:</strong> <a href="https://t.me/mohaka_programmer/358">channel post</a></p>
 
 # Tarjoman AI Translator
 
@@ -280,37 +280,138 @@ truncated.
 - **Quota error:** translation stops on purpose to protect your quota.
   Check your provider account, then resume — finished pages are kept.
 
-## Building from source
+## Running on each OS (Rust)
 
-Rust 1.100 or newer (edition 2021). On Linux you also need the
-fontconfig/freetype headers and libclang for the bundled MuPDF build:
+Tarjoman is the Rust port of the original Kaman app: one native
+executable per platform, no Python runtime, no bundled browser
+engine. Every OS runs the same code — the only platform differences
+are where the config lives, how the API key is encrypted, and how you
+install. Building from source needs Rust 1.100 or newer (edition
+2021); `cargo test --workspace` runs the full suite (core, app and
+CLI).
 
-```bash
-# Debian/Ubuntu
-sudo apt install libclang-dev libfontconfig1-dev libfreetype-dev
-```
+### Windows
 
-Then, from the repository root:
+- **Prebuilt:** download `tarjoman-<version>-setup.exe` from the
+  [releases page](../../releases/latest) and run it. SmartScreen may
+  warn — the installer is not code-signed.
+- **Config:** `%APPDATA%\tarjoman\`. The API key is encrypted with
+  Windows DPAPI, tied to your user account.
+- **From source** (Rust with the MSVC toolchain):
+
+  ```bash
+  cd rust
+  cargo run -p tarjoman-app
+  ```
+
+  The installer is rebuilt with Inno Setup after a release build:
+  `cargo build --release`, then `iscc tarjoman.iss` from the repo
+  root.
+
+### macOS
+
+- **Build and run from source.** The Xcode Command Line Tools are
+  needed — the bundled MuPDF C library is compiled at build time:
+
+  ```bash
+  xcode-select --install   # once, if not already present
+  cd rust
+  cargo run -p tarjoman-app
+  ```
+
+- **Config:** `~/.config/tarjoman/`. Keys are base64-obfuscated (no
+  OS keychain dependency).
+- Honest note: the Linux and Windows legs are the ones run and tested
+  here; macOS is a supported target of the chosen stack (iced with
+  the tiny-skia renderer covers all three platforms) but is
+  unverified on the author's hardware — report rough edges as issues.
+
+### Linux
+
+- **Build deps** (only for building from source; the prebuilt binary
+  needs none of them):
+
+  ```bash
+  # Debian/Ubuntu
+  sudo apt install libclang-dev libfontconfig1-dev libfreetype-dev
+  ```
+
+- **Run:**
+
+  ```bash
+  cd rust
+  cargo run -p tarjoman-app
+  ```
+
+  Runs on X11 or Wayland. The UI font (Vazirmatn) is bundled, so no
+  system font install is needed for the Persian/Arabic interface.
+
+- **Config:** `~/.config/tarjoman/`.
+
+### Headless — any OS
+
+`tarjoman-cli` runs a whole book with no GUI, and is scriptable:
 
 ```bash
 cd rust
-cargo run -p tarjoman-app                    # the GUI
 cargo run -p tarjoman-cli -- book.pdf --direction en2fa --structure
 ```
 
-`cargo test --workspace` runs the full suite (core, app and CLI).
-The Windows installer is built with Inno Setup from `tarjoman.iss`
-after a release build:
+Exit codes: `0` finished (including "nothing to do"), `1` failure,
+`2` quota stop. `--help` lists every option. Finished pages are
+resumable, so an interrupted run continues where it stopped.
 
-```bash
-cd rust && cargo build --release && cd ..
-iscc tarjoman.iss   # or open the file in the Inno Setup Compiler
-```
+## The port: Kaman → Tarjoman (Rust)
 
-The Python implementation (`translator_app_v3.py` + `tarjoman_core.py`)
-still runs from this repository (`pip install -r requirements.txt &&
-python translator_app_v3.py`) and is kept as the executable spec until
-the last Qt-free test scripts are ported (plan §5, M5).
+The original Kaman AI Translator was a Windows-only Python/PyQt6 app
+packaged with PyInstaller, carrying a bundled Aether/Psiphon tunnel,
+an updater and a local 9Router service. Tarjoman is its Rust port:
+the same translation engine, re-built on iced 0.14 with a software
+renderer, so one codebase runs on Windows, macOS and Linux as a
+single small executable. What changed in the port:
+
+- **The tunnel, the updater and 9Router are gone.** Your system VPN,
+  proxy or environment variables are the route to a filtered
+  provider now, and local servers are reached directly.
+- **Settings has three tabs, not four** — the connection tab only
+  configured the tunnel.
+- **The config folder moved** (`…\kaman-ai-translator\` →
+  `…\tarjoman\`); see Install above for the migration.
+- **A headless CLI joined the app** (`tarjoman-cli`), so a whole book
+  can run without the GUI or be scripted.
+- **481 tests guard the port** (405 core, 60 app, 16 CLI). The Python
+  implementation (`translator_app_v3.py` + `tarjoman_core.py`, via
+  `pip install -r requirements.txt && python translator_app_v3.py`)
+  stays in the repo as the executable spec until the last Qt-free
+  test scripts are ported.
+
+`RUST-REBUILD-PLAN.md` records every decision and deviation.
+
+### Tuned for local LLMs
+
+The port keeps Kaman's local-server support and sharpens it:
+
+- **Ollama-first default.** The OpenAI-compatible engine ships
+  pointed at `http://localhost:11434/v1` (Ollama); LM Studio is
+  `http://localhost:1234/v1`. See
+  [Local servers](#local-servers-ollama--lm-studio) above for keys,
+  model discovery and the context-window tip.
+- **Loopback is always direct.** A `localhost` base URL bypasses the
+  system proxy entirely — preceded by a bare TCP probe, so a dead
+  port is recognised fast. A system VPN or proxy can never break a
+  local model.
+- **Blank model = discovery.** Leave the model field empty and the
+  app asks the server for its catalog, then picks the first
+  chat-capable model.
+- **Streaming.** Partial output appears in the panel while the model
+  writes, so a slow local model never looks stuck.
+- **No cost questions, no quota burn.** The Anthropic cost estimate
+  and the quota stop only trigger for the paid APIs; with a local
+  model the run just goes. A deliberate delay between requests (the
+  batch dialog, 0–30 s) switches a page back to one-by-one behaviour
+  — useful when one GPU should serve one request at a time.
+- **Scanned pages need a vision model** — a text-only local model
+  cannot read them, and the app says so instead of failing silently.
 
 ## License
 
