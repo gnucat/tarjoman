@@ -26,11 +26,11 @@
 //!
 //! ## Known gaps (RUST-REBUILD-PLAN.md §9.3)
 //!
-//! - **Structure analysis is not run.** Python's `auto_analyze_structure`
-//!   fires on open (`structure_auto`) and caches its result in the job;
-//!   without it `job.structure()` is `None`, so [`Book::structure_block`] is
-//!   empty and the rich context carries only the document metadata and the
-//!   TOC chapter. Deferred to the settings/batch slices.
+//! - **The structure's own headings are not folded into the sample.**
+//!   [`Book::ai_structure_sample`] shows the deep AI pass the title, the TOC
+//!   and the first pages' text — Python's `start_ai_structure_pass` read
+//!   `build_book_context`'s `title`/`author`/`toc` and nothing else, so this
+//!   is faithful, but `ctx["headings"]` is available and unused.
 //! - **No boilerplate set.** Python derived the header/footer lines per page
 //!   inside `extract_page_structured` (via `detect_repeated_lines` on the
 //!   document); Rust's [`PdfPage::extract_text`] takes the set as an
@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 
 use kaman_core::config::{Config, Paths};
 use kaman_core::context::{clean_structure_items, clean_structure_value, BookContext};
-use kaman_core::engines::make_engine;
+use kaman_core::engines::{make_engine, Engine};
 use kaman_core::extract::pdf::{PdfDoc, PdfPage};
 use kaman_core::extract::PageDict;
 use kaman_core::glossary::extract_glossary_candidates;
@@ -63,6 +63,15 @@ pub use kaman_core::translate::Translated;
 /// [`extract::pdf::RENDER_SCALE`] (1.3, the structure sampler's) and
 /// [`translate::VISION_SCALE`] (3.0, the vision route's).
 pub const VIEW_SCALE: f32 = 1.5;
+
+/// How many pages [`Book::ai_structure_sample`] reads — `min(8, total_pages)`
+/// at `start_ai_structure_pass` (L5510). Deep passes are expensive, so the
+/// sample is capped rather than taking the whole book.
+///
+/// Python computed `min(8, len(pages))` over an already-materialised list;
+/// [`Iterator::take`] stops early, so `take(n)` *is* the cap here and no
+/// total is needed to reproduce it.
+pub const AI_STRUCTURE_SAMPLE_PAGES: usize = 8;
 
 /// The page the view shows, plus its stored translation.
 ///
@@ -349,7 +358,7 @@ impl Book {
                 .collect();
             // 15, Python's default (`analyze_structure(doc)`, L2534).
             if let Some(local) = analyze_structure(&samples, &toc, 15) {
-                let structure = self.enrich(local.to_shape());
+                let structure = self.enrich(&structure_to_value(&local.to_shape()));
                 self.job.set_structure(Some(structure));
                 let _ = self.job.save();
             }
@@ -366,18 +375,17 @@ impl Book {
     /// arrives when the structure has none, the headings are the context's and
     /// the structure's *cleaned together*, and the candidates are only
     /// harvested when the structure has none.
-    fn enrich(&self, structure: kaman_core::context::StructureShape) -> Value {
-        let shape = structure_to_value(&structure);
+    fn enrich(&self, structure: &Value) -> Value {
         let ctx = BookContext::build_from_value(
             Some(&self.doc),
             Some(self.path.as_path()),
-            Some(&shape),
+            Some(structure),
             Some(self.current_page() as i64),
         );
 
         // `clean_structure(structure)` — headings and labels filtered against
-        // the structure's own TOC, which is empty here.
-        let mut value = clean_structure_value(&shape);
+        // the structure's own TOC.
+        let mut value = clean_structure_value(structure);
 
         // `if ctx.get("toc") and not structure.get("toc")`.
         if ctx.toc.is_empty() {
@@ -441,6 +449,74 @@ impl Book {
         }
 
         value
+    }
+
+    /// `auto_analyze_structure` (L5473), part (الف) — the local analysis on
+    /// open, gated by `structure_auto`.
+    ///
+    /// Part (ب), the deep AI pass, needs the engine and so lives in the shell
+    /// (`crate::start_ai_structure_pass`), which `open_book` starts right
+    /// after this.
+    ///
+    /// A *stored* structure is re-enriched rather than left alone, which is
+    /// what `_enrich_structure` did to any structure it was handed: cleaned
+    /// against the TOC, the document's own headings folded in, and glossary
+    /// candidates harvested when there are none. The rewrite is conditional on
+    /// the result differing (Python's `structure != self.job.structure`), so a
+    /// clean structure is not touched.
+    pub fn auto_analyze_structure(&mut self, config: &Config) {
+        if !config.structure_auto {
+            return;
+        }
+        match self.structure() {
+            Some(stored) => {
+                let enriched = self.enrich(&stored);
+                if enriched != stored {
+                    self.job.set_structure(Some(enriched));
+                    let _ = self.job.save();
+                }
+            }
+            // `analyze_structure(self.doc)` → `_enrich_structure` → save:
+            // [`Book::ensure_structure`] is that sequence, and it stores
+            // nothing when the analysis found nothing to say.
+            None => {
+                let _ = self.ensure_structure();
+            }
+        }
+    }
+
+    /// `start_ai_structure_pass`'s sample (L5503): the title/author line, the
+    /// TOC and up to [`AI_STRUCTURE_SAMPLE_PAGES`] pages of body text —
+    /// everything the deep AI pass is shown.
+    ///
+    /// `None` when there is nothing to show, which is Python's
+    /// `if not sample.strip(): return`.
+    ///
+    /// The pages are read here, on the calling thread, exactly as Python did
+    /// (`self.doc.load_page` before the worker started); only the request
+    /// itself goes to a thread.
+    pub fn ai_structure_sample(&self) -> Option<String> {
+        let ctx = BookContext::build_from_value(
+            Some(&self.doc),
+            Some(self.path.as_path()),
+            self.structure().as_ref(),
+            None,
+        );
+        let mut parts: Vec<String> = Vec::new();
+        if !ctx.title.is_empty() {
+            parts.push(format!("TITLE: {}  AUTHOR: {}", ctx.title, ctx.author));
+        }
+        if !ctx.toc.is_empty() {
+            parts.push(format!("TABLE OF CONTENTS:\n{}", ctx.toc.join("\n")));
+        }
+        for page in self.doc.pages().into_iter().take(AI_STRUCTURE_SAMPLE_PAGES) {
+            // Python wrapped each page in `try/except: continue`, so a page
+            // that will not extract is skipped rather than ending the sample.
+            // [`PdfPage::extract_text`] returns the empty string for one.
+            parts.push(page.extract_text(&[]));
+        }
+        let sample = parts.join("\n");
+        (!sample.trim().is_empty()).then_some(sample)
     }
 
     /// `translate_current_page`'s request (L5728): the structure block, the
@@ -511,9 +587,12 @@ fn string_list(value: &Value, key: &str) -> Vec<String> {
 }
 
 /// The [`StructureShape`] as a `Value`, the shape [`JobStore::structure`]
-/// stores. Unknown keys are not modelled, so this is the local analysis and
-/// nothing else — an already-stored structure never comes through here.
-fn structure_to_value(structure: &kaman_core::context::StructureShape) -> Value {
+/// stores. Unknown keys are not modelled.
+///
+/// `pub(crate)` because the shell's AI structure pass writes its merged result
+/// back through the same six keys (`crate::structure_shape` in kaman-core is
+/// the other direction).
+pub(crate) fn structure_to_value(structure: &kaman_core::context::StructureShape) -> Value {
     json!({
         "toc": structure.toc,
         "headings": structure.headings,
@@ -577,6 +656,17 @@ pub enum WorkerEvent {
 type WorkerSender = iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>;
 type WorkerReceiver = iced::futures::channel::mpsc::UnboundedReceiver<WorkerEvent>;
 
+/// The retryable page-translating closure [`location_retry`] takes: a borrow of
+/// the engine slot it may replace, and the work to do with it.
+///
+/// Spelled out once because the same shape is handed over by the single-page
+/// worker, the batch run and the connection test, and because `clippy`'s
+/// `type_complexity` fires on it otherwise.
+///
+/// The lifetime is named because two elided input lifetimes on an alias mean
+/// E0106 (§9.4 lesson 12).
+type PageAction<'a, T> = &'a mut dyn FnMut(&mut Box<dyn Engine>) -> Result<T, kaman_core::Error>;
+
 /// `S("wk_requests", n=num(n))` as a suffix, empty while the count is 0 —
 /// Python's `req_suffix` (L2281). A free function rather than a method so
 /// `on_requests` (an owned `Box<dyn FnMut>`, which cannot borrow `self`) builds
@@ -639,12 +729,58 @@ impl WorkerHandles {
     }
 }
 
+/// `_call_with_location_retry` (L1523), the *location* half: run `action`,
+/// and if it fails with the regional-restriction message, rebuild the engine
+/// and run it once more.
+///
+/// ## What the retry cannot be here
+///
+/// Python's retry was only interesting because the tunnel existed: it forced a
+/// fresh tunnel route and built the new engine from the resulting proxy, so the
+/// second attempt left from somewhere else. With the tunnel subsystem gone
+/// (plan §1.2, decision D2) the "fresh route" is the *same* config —
+/// [`make_engine`] with `None`, i.e. a new connection, not a different one.
+/// The retry is kept because the *engine* still matters: a half-open socket, a
+/// stale TLS session or an engine whose retry budget is spent is all fixed by a
+/// fresh one, and the check costs nothing when it does not apply.
+///
+/// ## `MAX_TUNNEL_RECOVERIES` has no counterpart
+///
+/// Python's loop also recovered a tunnel that died mid-page, up to
+/// `MAX_TUNNEL_RECOVERIES` (3) times per page, checking five different
+/// connection error messages against the tunnel's liveness. Nothing here can
+/// tell those apart from an ordinary failure, so the count is 1: the location
+/// error, retried once. The rest of the Python loop is simply not reachable.
+///
+/// `action` takes `&mut Box<dyn Engine>` — the very slot [`make_engine`] would
+/// overwrite — because [`translate_page`]'s `E: Engine` is sized and
+/// `Box<dyn Engine>` is the sized handle. `Box<E>` implements `Engine` itself,
+/// so the call inside the action still goes through the trait.
+pub(crate) fn location_retry<T>(
+    config: &Config,
+    engine: &mut Box<dyn Engine>,
+    action: PageAction<T>,
+) -> Result<T, kaman_core::Error> {
+    match action(engine) {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            if err.message() != kaman_core::i18n::msg("gemini_location") {
+                return Err(err);
+            }
+            // `make_engine` failing on the retry is not worth a second
+            // message: the first attempt already produced one.
+            *engine = make_engine(config, None)?;
+            action(engine)
+        }
+    }
+}
+
 /// Translate one page on a worker thread — `SinglePageWorker.run` (L2274).
 ///
 /// The document is re-opened here rather than borrowed, because
 /// `mupdf::Document` is not `Send`; that is the second handle Python held as
-/// `view_doc`. `_call_with_location_retry` is absent: it lives with the
-/// connection probes (slice 6).
+/// `view_doc`. The location retry is [`location_retry`], the one Python wrapped
+/// this call in (`SinglePageWorker.run` L2291).
 ///
 /// `handles` carries the worker's reports back to the shell: the chunk status
 /// lines (`on_progress`/`on_requests`), the streaming chunks (`on_partial`)
@@ -662,14 +798,6 @@ pub fn page_translation(
     let mut page: PdfPage = doc.page(job.page)?;
     let mut engine = make_engine(&job.config, None)?;
 
-    let request = PageRequest {
-        direction: &job.direction,
-        structure_block: job.structure_block.as_deref(),
-        rich_context: &job.rich_context,
-        context_tail: &job.context_tail,
-        source_path: Some(job.source_path.as_str()),
-    };
-
     // The hooks are built only when there is somewhere to report to. Each one
     // is a closure over the handles' shared state, exactly as Python's
     // `on_prog`/`on_requests` closed over `req_count` and `self`.
@@ -685,10 +813,22 @@ pub fn page_translation(
 
     // Each closure gets its own sender clone: they are separate `move` captures
     // and the channel is `Clone`, exactly as Python's signals were independent.
+    // `tx` itself is kept — the fallback notice below reports through it once
+    // the page is done.
     let tx_progress = tx.clone();
     let tx_partial = tx.clone();
-    let tx_requests = tx.clone();
     let requests_progress = requests.clone();
+    // The request reporter's two handles, boxed for the `+ 'static` trait object
+    // below. Both are captured by the retryable action as *references* —
+    // `&Arc<UnboundedSender>` and `Option<&Arc<Mutex<_>>>` are `Copy` — and the
+    // reporter clones them per attempt. Owning them instead would make the
+    // action `FnOnce`, since `UnboundedSender` and `Option<Arc<_>>` are not
+    // `Copy` themselves (`T: Copy` does not lift through `Option`).
+    // The reporter's two handles. `tx` is cloned rather than moved so the
+    // fallback notice below still has a sender of its own; both are `Clone`, and
+    // the retryable action clones *them* per attempt because the box it builds
+    // is `+ 'static` and may not borrow a local.
+    let requests_sender = Arc::new(tx.clone());
 
     let mut on_progress = move |done: usize, total: usize| {
         let base = if total > 1 {
@@ -720,28 +860,95 @@ pub fn page_translation(
             .unwrap_or(true)
     };
 
-    // Owned, unlike the three above (`PageHooks::on_requests`): it is called
-    // from inside `generate`, through the `Arc` the page's state lives behind.
-    // `on_requests` (L2291) records the count and reports `wk_page` with the
-    // request suffix.
-    let on_requests = move |count: usize| {
-        if let Some(requests) = &requests {
-            *requests.lock().unwrap_or_else(|e| e.into_inner()) = count;
+    // The request, the hooks and the request-count reporter are all rebuilt
+    // *per attempt*, inside the closure below, because [`translate_page`]
+    // **moves** them: `PageRequest` borrows `job`, and `PageHooks` holds
+    // `&mut dyn FnMut` plus one owned box, so neither is `Copy` or `Clone` and
+    // a second hand-over would not typecheck. Python had the same shape — its
+    // `lambda eng:` (L2292) built the call fresh on every loop iteration — the
+    // closure is what makes that expressible here.
+    //
+    // The three borrowed closures stay at function scope: they are the
+    // `&mut dyn FnMut` the hooks point at, and they own only `Clone` handles
+    // (`UnboundedSender`, `Arc<Mutex<_>>`), so a second pass reuses them with
+    // their counters intact. `report` is read off `handles` rather than inside
+    // the closure because `Option<&WorkerHandles>` would be moved by a `let
+    // `… = handles` pattern. The parameter is `&mut Box<dyn Engine>` because
+    // `translate_page`'s `E: Engine` is sized, and `location_retry` replaces
+    // exactly that slot on a retry.
+    //
+    // `move` on the closure: it takes the report closures and the config by
+    // value, so nothing here is borrowed from `job` for longer than the call.
+    // `config` is a clone precisely because the cast to a trait object takes
+    // `job.config`.
+    let report = handles.is_some();
+    let config = job.config.clone();
+    let mut action = move |engine: &mut Box<dyn Engine>| {
+        let request = PageRequest {
+            direction: &job.direction,
+            structure_block: job.structure_block.as_deref(),
+            rich_context: &job.rich_context,
+            context_tail: &job.context_tail,
+            source_path: Some(job.source_path.as_str()),
+        };
+        if !report {
+            return translate_page(
+                &mut page,
+                engine,
+                &job.config,
+                request,
+                kaman_core::translate::PageHooks::default(),
+            );
         }
-        let _ = tx_requests.unbounded_send(WorkerEvent::Status(
-            crate::strings::s("wk_page") + &req_suffix(count),
-        ));
+        // `on_requests` (L2291) records the count and reports `wk_page` with
+        // the request suffix. Unlike the three borrowed hooks it is an owned
+        // `Box<dyn FnMut>`, so it is *built here* rather than at function
+        // scope: building it once outside and boxing it would move the closure
+        // on the first call and leave nothing to box on the retry.
+        //
+        // The box is `+ 'static`, so it owns its own handles rather than
+        // borrowing the two above; `requests_sender_ref` and `requests_counter`
+        // are `Copy` references, so cloning here costs one refcount bump per
+        // attempt and leaves the action `FnMut`.
+        let sender = Arc::clone(&requests_sender);
+        // A clone of the counter, taken out of the `Option` here rather than in
+        // the closure below: the box is `+ 'static`, so it cannot borrow
+        // `requests`, and `Option<Arc<_>>` is not `Copy` — a bare `Arc` is.
+        let counter = requests.clone().map(|r| Arc::clone(&r));
+        let on_requests = move |count: usize| {
+            if let Some(requests) = &counter {
+                *requests.lock().unwrap_or_else(|e| e.into_inner()) = count;
+            }
+            let _ = sender.unbounded_send(WorkerEvent::Status(
+                crate::strings::s("wk_page") + &req_suffix(count),
+            ));
+        };
+        let hooks = kaman_core::translate::PageHooks {
+            on_progress: Some(&mut on_progress),
+            on_partial: Some(&mut on_partial),
+            should_continue: Some(&mut should_continue),
+            on_requests: Some(Box::new(on_requests)),
+        };
+        translate_page(&mut page, engine, &job.config, request, hooks)
     };
 
-    let mut hooks = kaman_core::translate::PageHooks::default();
-    if handles.is_some() {
-        hooks.on_progress = Some(&mut on_progress);
-        hooks.on_partial = Some(&mut on_partial);
-        hooks.should_continue = Some(&mut should_continue);
-        hooks.on_requests = Some(Box::new(on_requests));
+    // The config for a retry is read *before* `action` is cast to a trait
+    // object: the cast moves `job.config` into the closure, so the reference
+    // has to come off `job` first.
+    let translated = location_retry(&config, &mut engine, &mut action)?;
+
+    // 3.5.0's notice, as `SinglePageWorker.run` sent it (L2307): the page is
+    // done and the panel is about to be replaced, so this line is overwritten
+    // immediately by `page_done`. Python had the same wart — the notice was
+    // emitted, then `result_ready.emit` replaced the panel on the next tick —
+    // and the batch path shows it properly, so a single page stays faithful
+    // rather than improving on it.
+    let notice = engine.base_mut().pop_fallback_notice();
+    if !notice.is_empty() {
+        let _ = tx.unbounded_send(WorkerEvent::Status(format!("⚠️ {notice}")));
     }
 
-    translate_page(&mut page, &mut engine, &job.config, request, hooks)
+    Ok(translated)
 }
 
 /// A small real PDF, written to `dir/<name>`, for the tests in this crate.
@@ -842,6 +1049,14 @@ pub(crate) fn sample_book(dir: &Path, name: &str, pages: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaman_core::Error;
+
+    /// Unwrap a [`location_retry`] result, panicking with the message rather
+    /// than the `Debug` repr — `kaman_core::Error` has no `PartialEq`, so the
+    /// assertions below compare `message()` instead of the values.
+    fn retry_value(result: Result<usize, Error>) -> Result<usize, String> {
+        result.map_err(|e| e.message().to_string())
+    }
 
     /// Open a sample book, panicking on the failure branch.
     fn open_sample(path: &Path, config: &Config, paths: &Paths) -> Book {
@@ -1049,5 +1264,171 @@ mod tests {
                 "page {index} reads {text:?}"
             );
         }
+    }
+
+    /// [`AI_STRUCTURE_SAMPLE_PAGES`] is Python's `min(8, len(pages))` (L5510):
+    /// a long book's sample is capped, and a short one yields all of it.
+    #[test]
+    fn the_ai_sample_is_capped_at_eight_pages() {
+        let dir = std::env::temp_dir().join(format!("kaman-app-sample-{}", std::process::id()));
+        let paths = Paths::from_base(dir.clone());
+        let config = Config {
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        };
+
+        // Eleven pages: the cap must bind, and the sample must name page 7 but
+        // never page 10.
+        let long = open_sample(&sample_book(&dir, "long.pdf", 11), &config, &paths);
+        let sample = long.ai_structure_sample().expect("a sample");
+        assert!(
+            sample.contains("Chapter 7"),
+            "the eighth page is in the sample"
+        );
+        assert!(
+            !sample.contains("Chapter 10"),
+            "page 10 is past the cap: {sample:?}"
+        );
+
+        // Two pages: `min(8, 2)` is 2, so both are present.
+        let short = open_sample(&sample_book(&dir, "short.pdf", 2), &config, &paths);
+        let sample = short.ai_structure_sample().expect("a sample");
+        assert!(sample.contains("Chapter 0") && sample.contains("Chapter 1"));
+
+        assert_eq!(AI_STRUCTURE_SAMPLE_PAGES, 8);
+    }
+
+    /// `auto_analyze_structure` (L5473) is gated on the setting, and a stored
+    /// structure is re-enriched rather than left untouched.
+    #[test]
+    fn the_local_analysis_follows_the_structure_auto_setting() {
+        let dir = std::env::temp_dir().join(format!("kaman-app-auto-{}", std::process::id()));
+        let paths = Paths::from_base(dir.clone());
+        let config = Config {
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        };
+
+        // Off: nothing is analysed, so the job stays empty.
+        let off = Config {
+            structure_auto: false,
+            ..config.clone()
+        };
+        let mut book = open_sample(&sample_book(&dir, "off.pdf", 2), &off, &paths);
+        book.auto_analyze_structure(&off);
+        assert!(
+            book.structure().is_none(),
+            "structure_auto=false stores nothing"
+        );
+
+        // On: the fixture's headings are found and cached in the job.
+        let mut book = open_sample(&sample_book(&dir, "on.pdf", 2), &config, &paths);
+        book.auto_analyze_structure(&config);
+        let stored = book.structure().expect("structure_auto=true analyses");
+        assert!(
+            !string_list(&stored, "headings").is_empty(),
+            "the fixture's chapter lines are headings: {stored}"
+        );
+
+        // A second call with the same config is a no-op, which is what
+        // `structure != self.job.structure` guarded (L5466).
+        let before = book.structure().clone();
+        book.auto_analyze_structure(&config);
+        assert_eq!(
+            book.structure(),
+            before,
+            "an already-clean structure is left alone"
+        );
+    }
+
+    /// [`location_retry`] runs the action once when it succeeds, and re-runs it
+    /// on a fresh engine when it fails with the location message — the only
+    /// error Python's loop acted on once the tunnel was gone.
+    #[test]
+    fn the_location_retry_runs_the_action_once_and_again_only_on_that_error() {
+        let config = Config {
+            api_key: "test-key".to_string(),
+            ..Config::default()
+        };
+        let mut engine = make_engine(&config, None).expect("an engine");
+
+        // Success: one call, the value passes through.
+        let mut calls = 0usize;
+        let mut ok = |_: &mut Box<dyn Engine>| {
+            calls += 1;
+            Ok::<_, kaman_core::Error>(calls)
+        };
+        assert_eq!(
+            retry_value(location_retry(&config, &mut engine, &mut ok)),
+            Ok(1)
+        );
+        assert_eq!(calls, 1, "a success is not retried");
+
+        // Another error: also not retried — the location check is exact.
+        let mut calls = 0usize;
+        let mut other = |_: &mut Box<dyn Engine>| {
+            calls += 1;
+            Err::<usize, _>(Error::msg("some other failure"))
+        };
+        assert_eq!(
+            retry_value(location_retry(&config, &mut engine, &mut other)),
+            Err("some other failure".to_string())
+        );
+        assert_eq!(calls, 1, "an unrelated error is not retried");
+
+        // The location message: retried once, and the retry succeeds.
+        //
+        // The counter is shared rather than local: `PageAction` is a `&mut dyn
+        // FnMut`, so the closure owns its captures and the assertion below
+        // could not read a local one.
+        let location = kaman_core::i18n::msg("gemini_location");
+        let calls = Arc::new(Mutex::new(0usize));
+        {
+            let calls = Arc::clone(&calls);
+            let location = location.clone();
+            let mut flaky = move |_: &mut Box<dyn Engine>| {
+                let count = {
+                    let mut n = calls.lock().unwrap_or_else(|e| e.into_inner());
+                    *n += 1;
+                    *n
+                };
+                if count == 1 {
+                    Err::<usize, _>(Error::msg(location.clone()))
+                } else {
+                    Ok(count)
+                }
+            };
+            assert_eq!(
+                retry_value(location_retry(&config, &mut engine, &mut flaky)),
+                Ok(2)
+            );
+        }
+        assert_eq!(
+            *calls.lock().unwrap_or_else(|e| e.into_inner()),
+            2,
+            "the location error is retried exactly once"
+        );
+
+        // A retry that fails the same way does not loop: `location_retried`
+        // (L1570) was a one-shot flag in Python too.
+        let calls = Arc::new(Mutex::new(0usize));
+        {
+            let calls = Arc::clone(&calls);
+            let location = kaman_core::i18n::msg("gemini_location");
+            let mut always = move |_: &mut Box<dyn Engine>| {
+                let mut n = calls.lock().unwrap_or_else(|e| e.into_inner());
+                *n += 1;
+                Err::<usize, _>(Error::msg(location.clone()))
+            };
+            assert_eq!(
+                retry_value(location_retry(&config, &mut engine, &mut always)),
+                Err(kaman_core::i18n::msg("gemini_location"))
+            );
+        }
+        assert_eq!(
+            *calls.lock().unwrap_or_else(|e| e.into_inner()),
+            2,
+            "there is no MAX_TUNNEL_RECOVERIES counterpart"
+        );
     }
 }

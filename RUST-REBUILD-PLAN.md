@@ -76,14 +76,14 @@ kaman-ai-translator/
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
     ├── scripts/
-    │   ├── gen_ui_strings.py    199  generates kaman-app's UI string table
+    │   ├── gen_ui_strings.py    233  generates kaman-app's UI string table
     │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
     │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png,
     │                           m3-worker-{rtl,ltr}.png, m3-batch-{rtl,ltr}.png,
-    │                           m3-settings-{ltr,rtl}.png
+    │                           m3-settings-{ltr,rtl}.png, m3-testconn-{ltr,rtl}.png
     └── crates/
-        ├── kaman-core/         (lib — NO GUI deps; 27,692 LOC, 404 tests)
+        ├── kaman-core/         (lib — NO GUI deps; 27,729 LOC, 405 tests)
         │   └── src/
         │       ├── lib.rs               19 `pub mod` + re-exports
         │       ├── types.rs       284  Lang, QualityMode, PageRoute
@@ -100,7 +100,8 @@ kaman-ai-translator/
         │       ├── glossary.rs    642  candidates, prompt block, AI pass
         │       ├── verify.rs      728  digits, numbers multiset, verification
         │       ├── structure.rs 1,093  analyze_structure, prompt block, AI pass
-        │       ├── context.rs     963  BookContext, structure cleaning
+        │       ├── context.rs   1,000  BookContext, structure cleaning,
+        │       │                    structure_shape (pub — the AI pass reads it)
         │       ├── jsonutil.rs    501  parse_json_response and friends
         │       ├── export.rs      859  TXT (BOM) / Markdown / HTML
         │       ├── extract/
@@ -120,28 +121,32 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–5 done — the app
-        │   ├── src/main.rs   2,445  App/Message/update: window chrome, theme,
+        ├── kaman-app/              ← M3, slices 1–6 done — the app
+        │   ├── src/main.rs   2,966  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
         │   │                    thread and its event stream, cancel, status hide,
         │   │                    the batch state machine and its messages, the
-        │   │                    settings dialog's messages and its save/reset
-        │   ├── src/book.rs   1,053  Book/PageJob: open, structure, navigation,
+        │   │                    settings dialog's messages and its save/reset,
+        │   │                    the connection test and the AI structure pass
+        │   ├── src/book.rs   1,434  Book/PageJob: open, structure, navigation,
         │   │                    per-page translate worker, WorkerEvent and
-        │   │                    WorkerHandles, stats, review, structure cache
-        │   ├── src/batch.rs    871  the batch worker: BatchState/BatchParams,
+        │   │                    WorkerHandles, stats, review, structure cache,
+        │   │                    ai_structure_sample, location_retry, PageAction
+        │   ├── src/batch.rs    897  the batch worker: BatchState/BatchParams,
         │   │                    BatchJob::gather, BatchEvent, pause/resume/
         │   │                    cancel, quota and delay guards (BatchWorker)
-        │   ├── src/settings.rs 1,115 the settings dialog: SettingsTab, the
+        │   ├── src/settings.rs 1,129 the settings dialog: SettingsTab, the
         │   │                    three panes, provider stash/reload, the
-        │   │                    Anthropic gateway memory, template editors
-        │   ├── src/dialogs.rs  514  the two modals: the whole-book form and the
-        │   │                    Anthropic cost question (QDialog port), plus the
-        │   │                    shared overlay/panel helpers
-        │   ├── src/view.rs     636  the bars + workspace, page image/text and
+        │   │                    Anthropic gateway memory, template editors,
+        │   │                    the Test/Cancel connection button
+        │   ├── src/dialogs.rs  543  the modals: the whole-book form, the
+        │   │                    Anthropic cost question and the QMessageBox
+        │   │                    notice (QDialog port), plus the shared
+        │   │                    overlay/panel helpers
+        │   ├── src/view.rs     640  the bars + workspace, page image/text and
         │   │                    translation panels, status and progress bars,
         │   │                    the modal Stack (init_ui port)
-        │   ├── src/strings.rs  796  GENERATED — edit the generator, not this
+        │   ├── src/strings.rs  832  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
 ```
@@ -271,7 +276,7 @@ stays until parity (§5, M5).
 | 4 | `export` | ✅ done |
 | 5 | `engines` + `make_engine` + parallel cap | ✅ done |
 | 6 | `translate_page` — the page pipeline | ✅ **M2 done** |
-| — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (404 `#[test]` in-crate; integration scripts pending) |
+| — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (405 `#[test]` run on Linux, 408 declared; integration scripts pending) |
 
 The core is functionally complete: every module of `kaman_core.py` has a Rust
 equivalent and the whole suite is green. What is left inside Phase 1 is the
@@ -366,8 +371,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 | 3 | Worker lifecycle — busy lock, status, progress, cancel | ✅ **done** |
 | 4 | Batch dialog + batch worker (pause/resume/cancel) | ✅ **done** |
 | 5 | Settings dialog (3 tabs) + provider switching | ✅ **done** |
-| 6 | Connection test, cost dialog, quota guard, fallback | ⬜ **next** |
-| 7 | Export UI, reviewed marks | ⬜ |
+| 6 | Connection test, cost dialog, quota guard, fallback | ✅ **done** |
+| 7 | Export UI, reviewed marks | ⬜ **next** |
 | 8 | Worker lifecycle, crash guard, close semantics | ⬜ |
 
 **Slice 1 — done.** `kaman-app` now holds `main.rs` (272), `view.rs` (274) and
@@ -598,6 +603,107 @@ managed/unmanaged split and the template merge, the reset, and both validation
 redirects — plus two in `settings.rs` (the template seed and the editor's line
 trimming).
 
+**Slice 6 — done.** Three things the earlier slices had deferred, all of them
+*Python had them and the port did not yet*: the settings dialog's connection
+test, the model-driven deep structure pass, and the batch run's `QMessageBox`
+notices. `main.rs` (2,966) grew `App::test` / `App::ai_structure` /
+`App::message`, six messages and their arms, and seven free functions.
+
+**The connection test is the button, not a dialog.** `btn_test` (L3177) lives in
+the settings dialog's own button row (`settings.rs`'s `button_row`, L521) and
+*becomes* Cancel while a test runs (L3930) — the label is derived from
+`app.test`'s `done` flag, so there is one button and two states rather than a
+test button and a cancel button. `start_test_connection` validates the **live
+form** (`dialog.collect()`, L3936) before spending a request and puts a problem
+on the *dialog's* status line, not the shell's; only then does it build a
+`TestState` (the shared cancel + done `AtomicBool`s) and hand the work to
+`blocking`. `Engine::test()` has existed since M1 and its contract is what makes
+this cheap: `Ok(out)` → `Ok((true, test_ok))`, `Err(Cancelled)` propagates, any
+other `Err` → `Ok((false, detail))`. So the worker's only `Err` branch is
+`Cancelled`, and the failure text the dialog shows is the engine's own.
+
+**The elapsed ticker is a sleeping thread.** Python ran an `ApiTestWorker`
+(QThread, L2075) *and* a 500 ms `_test_elapsed_timer` (L3943) writing
+`testing_elapsed` into the dialog. iced has neither threads nor timers (§9.4
+lesson 8/17), so the worker is `blocking` and the ticker is a thread that sleeps
+a second at a time and pushes elapsed seconds over an unbounded channel into
+`Task::run(rx, Message::TestElapsed)`. It stops the moment `done` is set, and
+when its sender drops the stream ends — so a finished test leaves no thread
+behind. `TEST_TIMEOUT_S` is 120 (L2072): Python's poll loop gave up at that many
+seconds, and here the engine's `should_continue` does the same, so the cap is
+the engine's rather than a loop's.
+
+**The deep AI structure pass is wired, not written.** `kaman_core::structure::
+ai_structure_pass` and `AiStructure` have been in the core since Phase 1; what
+was missing was the app's `start_ai_structure_pass` (L5494). Its five guards are
+Python's (L5495) — no pass while one is in flight, no book, an invalid config, a
+job already marked `ai`, nothing to analyse — and the sample it shows the model
+is `Book::ai_structure_sample` (L5510): the title/author line, the TOC, and
+`min(8, total_pages)` pages, capped at `AI_STRUCTURE_MAX_CHARS` (12,000,
+kaman_core.py L2648). Python ran it after opening a book (L5473/L5492) and
+before a batch run (L5900); both call sites are here — `open_book`'s `Opened::
+Book` arm and `start_batch`, the latter gated on the form's structure box *and*
+`config.structure_ai`.
+
+**Two seams make the pass type-check.** `structure_shape` went `pub` in
+`kaman-core`'s `context.rs` so the app can read the job's stored `Value` into the
+typed `StructureShape` the pass merges *into* — the job stores a `Value`, the
+pass takes a shape. And `book::structure_to_value` went `pub(crate)` for the
+reverse direction. Neither round-trips every key: the shape carries `toc`,
+`headings`, `labels`, `ai_summary`, `glossary` and `names`, and the caller
+inserts `ai` itself, because `AiStructure`'s flag is the app's bookkeeping rather
+than the shape's. `on_ai_structure_done` (L5527) stores the result against **the
+job it came from**, matched by path — Python's anti-template-leak rule, so a
+pass that finishes after the user opened another book still lands on the right
+job — and writes the job out when that book is not open, exactly as Python did.
+No `refresh()`: Python did not call one.
+
+**`location_retry` is now shared, and it is a real retry.** `book.rs` (1,434)
+gained `location_retry` (L1523's `_call_with_location_retry`, the *location*
+half only) plus `PageAction`, the named `&mut dyn FnMut(&mut Box<dyn Engine>) ->
+Result<T, Error>` alias the three call sites hand over. Python's retry was only
+interesting because the tunnel existed — it forced a fresh route, so the second
+attempt left from somewhere else. With the tunnel gone (D2) the "fresh route"
+is the *same* config: `make_engine(_, None)`, a new connection rather than a
+different one. It is kept anyway because the **engine** still matters — a
+half-open socket, a stale TLS session, a spent retry budget — and the check costs
+nothing when it does not apply. `MAX_TUNNEL_RECOVERIES` (3) has no counterpart:
+nothing here can tell a dead tunnel from an ordinary failure, so the count is 1.
+The single-page worker, the batch run and the AI pass all route through it.
+
+**The batch notices are message boxes.** `dialogs.rs` (543) gained `MessageBox`
+(`title` + `body`, `Debug + Clone` because `Message` must be) and `message_panel`
+— the `QMessageBox` stand-in with a single OK button — and `overlay`'s precedence
+is now **message > settings > cost > batch**, most-recent-report first.
+`on_batch_quota` / `on_batch_finished` / `on_batch_failed` (L6022/L6027/L6032)
+each raise one *in addition to* whatever they already did, so the quota line
+still lands in the output panel and the finished run still arms the status bar's
+6s hide; the modal is the centrality Python's had. `view.rs`'s modal guard grew
+`app.message.is_some()` to match. `ok_btn` is the one string Python never put in
+`STRINGS` (Qt supplied a standard button), so `gen_ui_strings.py`'s `EXTRA` table
+— which already carried `reset_yes`/`reset_no` — gained it in fa/en/ar.
+
+**`strings::grouped` is Python's `f"{n:,}"`, and nothing else.** The cost
+estimate's token counts are formatted with `:,` (L5866) and deliberately *not*
+passed through `num()`, so a fa UI reads `1,234,567` tokens beside Persian page
+numbers. `grouped` is generated into `strings.rs` next to `num` and keeps the
+digits and the comma ASCII whatever the UI language is; `cost_body` now uses it
+for the token counts while the page numbers stay `num`.
+
+Verified on screen in two configurations (`rust/docs/m3-testconn-ltr.png`,
+`m3-testconn-rtl.png`): the settings dialog over a dimmed workspace in light and
+in dark, with the connection test's result on the dialog's own status line — the
+❌ and the Gemini rejection message — and the button back to `تست اتصال`. The
+seed is `KAMAN_SETTINGS` alongside `KAMAN_OPEN` (§9.4 lesson 14); the test's
+failure is the *real* one, because the fixture's key is not a live Gemini key.
+The suite is now **49 app tests**: six new — three in `main.rs` (the test
+button's validation branch, the AI pass marking its job and skipping a marked
+book, the quota notice being dismissible) and three in `book.rs` (the 8-page
+sample cap, `structure_auto` gating the local analysis, and
+`location_retry` running the action once and again only on that error) — plus
+one in `kaman-core`'s `context.rs` (`structure_shape` reading the six fields and
+tolerating junk). Core is **405**.
+
 **M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
 
@@ -613,9 +719,10 @@ gate: whole-book translation with no GUI.
 
 ## 6. Testing strategy
 
-- **Core:** headless unit tests, 404 today. Tests live in-crate
+- **Core:** headless unit tests, 405 today (408 declared — three are
+  `cfg(windows)` and have never compiled here). Tests live in-crate
   (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
-  check itself against Python continuously. The app's own suite is 43.
+  check itself against Python continuously. The app's own suite is 49.
 - **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
   side builds `PageDict` fixtures by hand instead, so layout rules are exercised
   without a real PDF. Real fixture books are still worth committing for M5.
@@ -768,9 +875,9 @@ Gaps opened by M3 slice 2 (the main window), recorded rather than hidden:
 - **Structure analysis never runs.** Python's `auto_analyze_structure` fires on
   open (`structure_auto`); here `job.structure()` stays `None`, so the
   structure block is empty and the rich context carries only the document
-  metadata and the TOC chapter. Deferred to slices 5/6. *(Partly closed by
-  slice 4: the batch form's structure checkbox runs the local analysis; the AI
-  pass is still slice 6.)*
+  metadata and the TOC chapter. Deferred to slices 5/6. *(Closed by slices
+  4 and 6: the batch form's structure checkbox runs the local analysis, and
+  slice 6 wires `start_ai_structure_pass` into `open_book` and `start_batch`.)*
 - **No boilerplate set is derived.** `PdfPage::extract_text(&boiler)` takes the
   header/footer set as a parameter; Python derived it per page with
   `detect_repeated_lines`. Slice 2 passes `&[]`, so page text is returned
@@ -813,16 +920,19 @@ Gaps opened by M3 slice 4 (the batch dialog + worker), recorded rather than hidd
   analysis (`Book::ensure_structure`, cached in the job) when the form's box is
   ticked, but Python's `start_ai_structure_pass` (L5494) — the model-driven
   structure that fills a TOC-less book — is slice 6, so a book with no TOC
-  translates without one.
+  translates without one. *(Closed by slice 6.)*
 - **Quota and failure notices land in the output panel.** Python raised a
   `QMessageBox` for the quota stop and the failed page; here both are appended
   to the translation panel as status lines, which keeps them on screen after
-  the run ends but loses the modal's centrality.
+  the run ends but loses the modal's centrality. *(Closed by slice 6: the panel
+  append stays and a `MessageBox` modal is raised alongside it.)*
 - **The quota line arms no auto-hide.** The single-page status hides after 6s;
   the batch quota line stays until the next message replaces it, because the
-  epoch timer belongs to the status bar, not to a finished run.
+  epoch timer belongs to the status bar, not to a finished run. *(Still open —
+  slice 6's modal is dismissed by hand, which is what Python's OK button did.)*
 - **The cost prompt loses the thousands separators.** The estimate body's token
-  counts print plain where Python's `:,` split them.
+  counts print plain where Python's `:,` split them. *(Closed by slice 6:
+  `strings::grouped` is Python's `f"{n:,}"`.)*
 - **The modal is an overlay, not a second window.** No WM decoration and no
   `QDialog::exec` blocking; the `Stack` + scrim + shadow stand in, and modality
   is enforced by `opaque` swallowing clicks plus `nav_locked`.
@@ -837,7 +947,7 @@ Gaps opened by M3 slice 5 (the settings dialog), recorded rather than hidden:
 - **The connection *test* button is slice 6.** Python's `btn_test`
   (`test_connection`, L3165/L3927 — it becomes a Cancel while a test runs) is
   the settings dialog's remaining button, and the engine's `test()` has existed
-  since M1, so this is wiring rather than new machinery.
+  since M1, so this is wiring rather than new machinery. *(Closed by slice 6.)*
 - **Get-key skips the browser probe.** Python detected a browser per platform
   and showed a hint when it found none; `get_key` spawns the platform opener
   (`open` / `explorer` / `xdg-open`) and reports either way, so the
@@ -860,6 +970,44 @@ Gaps opened by M3 slice 5 (the settings dialog), recorded rather than hidden:
 - **The settings dialog's checkbox RTL is internal-order only.** A checkbox's
   box and label are laid out by iced, so only the rows containing them are
   mirrored by hand; a checkbox inside a mirrored row still draws box-first.
+
+Gaps opened by M3 slice 6 (connection test, AI structure pass, message boxes),
+recorded rather than hidden:
+
+- **The AI pass starts even when the cost prompt is later cancelled.** Python's
+  `start_batch` asked the Anthropic cost question *first* (L5853-5880) and only
+  reached `start_ai_structure_pass` (L5899) once the user answered OK, so a
+  cancelled prompt never spent the request. Here `ai_task` is built before the
+  cost check, because the pass is a `Task` that has to be returned either way —
+  so a cancelled cost prompt still leaves the AI request in flight. The window
+  is narrow (Anthropic only, and only at a dollar or more) and the request is
+  idempotent, so this is a fidelity gap rather than a behaviour change.
+- **The batch engine is not rebuilt on a mid-run settings change.** Python's
+  `BatchWorker.update_settings` (L2371) marked the config dirty so the next page
+  built a fresh engine; here the save reaches `app.config` and the *next run*
+  picks it up, but a page that follows a dialog save inside the same run still
+  uses the run's original engine. Slice 5 recorded the deferral; slice 6 is what
+  made it concrete, because `location_retry` now rebuilds the engine per page —
+  it rebuilds from the config the run gathered, not from `app.config`.
+- **`location_retry` retries once, not three times.** Python's loop also
+  recovered a tunnel that died mid-page, up to `MAX_TUNNEL_RECOVERIES` (3) per
+  page, checking five connection-error messages against the tunnel's liveness.
+  With the tunnel gone nothing here can tell those apart from an ordinary
+  failure, so the count is 1 and the rest of Python's loop is unreachable.
+- **The connection test has no progress line of its own.** Python's test
+  worker reported per-attempt progress through the tunnel; here the only
+  feedback is the dialog's `testing_elapsed` line and the button flipping to
+  Cancel. The engine's `on_delta` is not wired to it, so a slow test looks
+  identical to a hung one until the elapsed counter moves.
+- **`ai_structure_sample` reads the document on the calling thread.** Python
+  did `doc.load_page` before starting the worker too, so this matches — but it
+  means opening a book that will run the pass blocks the UI for the sample's
+  length. The cap (`min(8, total_pages)` pages) is what keeps that bounded.
+- **A failed AI pass reports only the status line.** `on_ai_structure_failed`
+  (L5540) ignores the worker's message because Python's did; the shell's status
+  bar says `structure_ai_failed` and nothing else, so the reason is lost. The
+  same is true of the quota/failure message boxes, which carry the body Python
+  built but not the engine's detail.
 
 ### 9.4 Porting-process lessons
 
@@ -1075,3 +1223,48 @@ Worth keeping, because they recurred:
     `Display` as a localized label and expose `.provider()`/`.theme()`/… so the
     message carries the raw type. A localized `String` cannot be a `const`, so
     `AnthropicBaseChoice::all()` is a function, not an array constant.
+28. **`edit_file` injects stray characters as well as under-applying.** Lesson 3
+    and lesson 21 are both about an edit that did not happen; this one is an
+    edit that happened *wrong*. A multi-line replacement landed with a **literal
+    `\n`** — backslash-n as two characters, not a newline — splicing two
+    argument lines onto one physical line and breaking the parse. The fix was to
+    re-read the region and replace the two characters with a real line break.
+    Rule: after any multi-line `edit_file`, read the edited region back before
+    moving on, and treat "Edited successfully" as a claim about the *match*, not
+    about the result.
+29. **A closure passed as `&mut dyn FnMut` needs a named, type-annotated
+    binding.** `location_retry` takes `&mut dyn FnMut(&mut Box<dyn Engine>) ->
+    Result<T, Error>`; an inline closure at the call site is E0282 (type
+    annotations needed) because the compiler cannot infer `T` through the
+    coercion. The shape that works, and that all three call sites now use, is
+    `let mut action = |e: &mut Box<dyn Engine>| -> Result<_, kaman_core::Error> {
+    … };` followed by `location_retry(cfg, engine, &mut action)`. Spelling the
+    alias out once (`PageAction`) also keeps clippy's `type_complexity` quiet.
+30. **`serde_json::Value` has no `as_mut`.** Merging a key into a stored
+    structure is `value.as_object_mut()` and then `insert("ai".to_string(), …)`
+    — the key is a `String`, not a `&str`, and the result is an `Option<&mut
+    Map>` that has to be handled rather than unwrapped. There is no
+    `Value::insert` on a non-object, so a structure that is not an object
+    silently drops the key.
+31. **iced has no timer, so every delay is a thread — and a thread that is
+    spawned eagerly is a thread that runs even when its `Task` is never
+    polled.** Two consequences met in slice 6. First, the connection test's
+    elapsed ticker and the status bar's 6s auto-hide are both sleeping threads
+    (§9.4 lesson 17), and the ticker has to watch a shared `done` flag because
+    nothing else stops it. Second, `blocking()` spawns its worker the moment it
+    is called, *not* when the returned `Task` is first polled — so a test that
+    builds a task and never drives it still pays for the thread. That is
+    harmless here (spawned threads do not keep the test process alive, which is
+    why a background HTTP call cannot hang the suite) but it is the reason a
+    `Task` that is built and discarded is not free.
+32. **The screenshot is a test too, and on this window manager it is a
+    negotiation.** iced ships `WM_CLASS = "", ""` so the WM barely manages the
+    window (lesson 16), and three more traps showed up here: `xwd -id <client>`
+    fails intermittently with `BadMatch (X_GetImage)` where `xwd -root` plus a
+    crop always works; `_NET_FRAME_EXTENTS` is `2, 2, 60, 2`, so the client
+    window's absolute origin is *not* where the WM was told to put it and the
+    crop has to start at the client, not the frame; and a relaunch inside a
+    compound shell command dies immediately, where a standalone `exec` script
+    launched by its own `setsid … &` survives. `xdotool` is not installed —
+    `python3-Xlib`'s `Xlib.ext.xtest.fake_input` drives the clicks, at *root*
+    coordinates, and the scroll wheels are `detail` 4 (up) and 5 (down).

@@ -26,6 +26,7 @@
 //! [`SettingsDialog::has_job`].
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use crate::strings::s;
 use crate::{App, Message};
@@ -514,10 +515,23 @@ fn tab_bar<'a>(app: &App, dialog: &'a SettingsDialog) -> Element<'a, Message> {
     row_mirrored(app, 8, buttons).into()
 }
 
-/// The dialog's buttons — reset on one end, cancel and the accented save on
-/// the other. The connection test (`test_btn`) is slice 6.
+/// The dialog's buttons — the connection test on one end (`btn_test`, L3177;
+/// while a test runs the button *is* Cancel, L3930), reset next to it, and
+/// cancel and the accented save on the other.
 fn button_row(app: &App) -> Element<'_, Message> {
+    let testing = app
+        .test
+        .as_ref()
+        .is_some_and(|state| !state.done.load(Ordering::Relaxed));
+    let test_label = if testing {
+        s("test_cancel_btn")
+    } else {
+        s("test_btn")
+    };
     let children = vec![
+        button(text(test_label))
+            .on_press(Message::SettingsTest)
+            .into(),
         button(text(s("reset_settings_btn")))
             .on_press(Message::SettingsReset)
             .into(),

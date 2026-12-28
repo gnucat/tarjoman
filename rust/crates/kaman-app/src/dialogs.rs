@@ -51,7 +51,16 @@ pub enum ResumeChoice {
     Restart,
 }
 
-/// `BatchDialog.__init__`'s state (L4019) — the form, before it is accepted.
+/// One `QMessageBox` notice (`on_batch_quota` L6022, `on_batch_finished`
+/// L6027, `on_batch_failed` L6032) — a title and a body behind a single OK
+/// button. `Message` must be `Debug + Clone`, so this derives both.
+#[derive(Debug, Clone)]
+pub struct MessageBox {
+    pub title: String,
+    pub body: String,
+}
+
+/// `BatchDialog.__init__'s state (L4019) — the form, before it is accepted.
 ///
 /// The three numeric fields are strings because 0.14 has no spin box; they are
 /// clamped by [`BatchDialog::page_field`] / [`BatchDialog::delay_field`] rather
@@ -171,14 +180,15 @@ impl BatchDialog {
 /// The overlay: whichever dialog is up, drawn over the workspace.
 ///
 /// iced has no modal, so a dialog is a `Stack` — the workspace behind it, then
-/// [`opaque`] around a centred panel, which swallows the clicks. Both the batch
-/// dialog and the cost question use this; [`BatchState::dialog`] and
-/// [`BatchState::dialog`] and
-/// [`BatchState::cost`] are the two things that can be up, and so is the
-/// settings dialog — which wins, because it is the thing the user opened last
-/// and the one the validation paths redirect to.
+/// [`opaque`] around a centred panel, which swallows the clicks. Four things
+/// can be up, in precedence order: a [`MessageBox`] notice (the batch run's
+/// `QMessageBox`es — top-most, because it is the most recent report), the
+/// settings dialog (the validation paths redirect to it), the Anthropic cost
+/// question ([`BatchState::cost`]) and the batch dialog ([`BatchState::dialog`]).
 pub fn overlay(app: &App) -> Element<'_, Message> {
-    let panel = if app.settings.is_some() {
+    let panel = if let Some(msg) = app.message.as_ref() {
+        message_panel(msg)
+    } else if app.settings.is_some() {
         crate::settings::panel(app)
     } else if let Some(cost) = app.batch.cost.as_deref() {
         cost_panel(cost)
@@ -226,6 +236,25 @@ fn cost_panel<'a>(body: &'a str) -> Element<'a, Message> {
                 .on_press(Message::BatchCostGo)
                 .style(primary_button),
         ]
+        .spacing(10),
+    ]
+    .spacing(12);
+
+    modal_panel(panel)
+}
+
+/// `QMessageBox`'s other stand-in — the batch run's notices
+/// (`on_batch_quota`/`on_batch_finished`/`on_batch_failed`), which Python
+/// showed as modals with a single OK button. The OK string is not in the
+/// table (Qt supplied a standard button), so `scripts/gen_ui_strings.py`
+/// adds it; until then `s("ok_btn")` falls back to the key.
+fn message_panel(msg: &MessageBox) -> Element<'_, Message> {
+    let panel = column![
+        text(msg.title.clone()).font(crate::view::title_font()),
+        text(msg.body.clone()).size(13).width(Length::Fill),
+        row![button(text(s("ok_btn")))
+            .on_press(Message::MessageBoxOk)
+            .style(primary_button),]
         .spacing(10),
     ]
     .spacing(12);

@@ -24,13 +24,16 @@ mod strings;
 mod view;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use batch::{BatchEvent, BatchHandles, BatchJob, BatchParams, BatchState, PendingBatch};
 use book::{Book, Opened, PageBody, PageJob, Translated, WorkerEvent, WorkerHandles};
-use dialogs::{BatchDialog, RangeChoice, ResumeChoice};
+use dialogs::{BatchDialog, MessageBox, RangeChoice, ResumeChoice};
 use kaman_core::config::{Config, Paths, Provider, Theme as ConfigTheme};
+use kaman_core::engines::{make_engine, Engine};
+use kaman_core::jobs::JobStore;
 use kaman_core::types::{Lang, QualityMode};
 use serde_json::Value;
 use settings::{SettingsDialog, SettingsTab};
@@ -66,6 +69,16 @@ where
         Err(_) => Message::Noop,
     })
 }
+
+/// `TEST_TIMEOUT_S` (L2072) — the connection test's soft cap, in seconds.
+/// Python's poll loop gave up at this many seconds and reported
+/// `test_timeout`; here the engine's `should_continue` does the same.
+pub const TEST_TIMEOUT_S: u64 = 120;
+
+/// Python's `ai_structure_pass` default `max_chars` (kaman_core.py L2648) —
+/// the book sample the deep AI pass is shown is capped at this many
+/// characters.
+pub const AI_STRUCTURE_MAX_CHARS: usize = 12_000;
 
 /// The four combo languages, in Python's `combo_src.addItem` order.
 pub const LANG_CODES: [&str; 4] = ["en", "fa", "ar", "fr"];
@@ -166,6 +179,36 @@ pub struct App {
     /// the one dialog that outlives the batch (Python keeps it on the shell, so
     /// a settings save can reach the running batch worker).
     pub settings: Option<SettingsDialog>,
+    /// The connection test (`btn_test`, L3165) — `None` when no test has run
+    /// or the last one finished; a `Some` whose [`TestState::done`] is clear
+    /// is the in-flight one, and its button is Cancel.
+    pub test: Option<TestState>,
+    /// The deep AI structure pass (`start_ai_structure_pass`, L5494) — the
+    /// pass in flight, and which book's job its result belongs to.
+    pub ai_structure: Option<AiStructureState>,
+    /// One of the batch run's `QMessageBox` notices (`on_batch_quota` L6022
+    /// and friends) — `Some` while one is up, over every other dialog.
+    pub message: Option<MessageBox>,
+}
+
+/// The connection test (`ApiTestWorker`, L2075) — the settings dialog's test
+/// button's state.
+pub struct TestState {
+    /// The in-flight test's cancel flag — [`Message::SettingsTest`] while the
+    /// test runs *is* the Cancel button (L3930).
+    pub cancel: Arc<AtomicBool>,
+    /// The ticker's stop flag. The worker sets it the instant the test ends;
+    /// the elapsed ticker checks it before every tick.
+    pub done: Arc<AtomicBool>,
+}
+
+/// The deep AI structure pass (`AiStructureWorker`, L2214) — the pass in
+/// flight, and which book's job the result belongs to.
+pub struct AiStructureState {
+    /// The book the sample came from. The result is stored against *it*, even
+    /// if another book is open by the time the pass finishes (Python's
+    /// anti-template-leak rule, L5527).
+    pub path: PathBuf,
 }
 
 /// iced requires `Message: Debug + Clone`. `Clone` is cheap here: the two
@@ -290,6 +333,26 @@ pub enum Message {
     SettingsSave,
     /// `btn_cancel` (L3195): close without touching the config.
     SettingsCancel,
+    /// `btn_test` (L3165): the connection test — the **live form**, not the
+    /// saved config. While a test runs the button *is* Cancel, and this arm
+    /// cancels it (L3930).
+    SettingsTest,
+    /// The elapsed ticker's tick — seconds since the test started
+    /// (`testing_elapsed`).
+    TestElapsed(u64),
+    /// The test finished. The message is what the dialog's status shows; the
+    /// `ok` flag is carried for fidelity (Python's handler never read it).
+    TestDone(bool, String),
+    /// The deep AI structure pass finished — the merged structure belongs to
+    /// the job at `path`, even if another book is open by now.
+    AiStructureDone {
+        path: PathBuf,
+        structure: kaman_core::structure::AiStructure,
+    },
+    /// …or it failed, or had nothing to add.
+    AiStructureFailed,
+    /// The message box's OK button — dismiss the notice.
+    MessageBoxOk,
     SystemTheme(theme::Mode),
     /// A combo change carries the language itself, not its label — the
     /// pick_list options are [`LangCode`]s that happen to draw as names.
@@ -325,6 +388,9 @@ impl App {
             batch: BatchState::default(),
             nav_locked: false,
             settings: None,
+            test: None,
+            ai_structure: None,
+            message: None,
         }
     }
 
@@ -715,6 +781,35 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             app.settings = None;
             Task::none()
         }
+        Message::SettingsTest => start_test_connection(app),
+        Message::TestElapsed(elapsed) => {
+            // A tick from the in-flight test's ticker. Once `done` is set the
+            // worker has ended and at most one stale tick can still be in
+            // flight; ignore it (Python's timer stopped in `_on_test_done`).
+            let running = app
+                .test
+                .as_ref()
+                .is_some_and(|state| !state.done.load(Ordering::Relaxed));
+            if running {
+                if let Some(dialog) = app.settings.as_mut() {
+                    dialog.status = Some(strings::s_fmt(
+                        "testing_elapsed",
+                        &[
+                            ("n", &strings::num(elapsed)),
+                            ("m", &strings::num(TEST_TIMEOUT_S)),
+                        ],
+                    ));
+                }
+            }
+            Task::none()
+        }
+        Message::TestDone(ok, message) => on_test_done(app, ok, message),
+        Message::AiStructureDone { path, structure } => on_ai_structure_done(app, path, structure),
+        Message::AiStructureFailed => on_ai_structure_failed(app),
+        Message::MessageBoxOk => {
+            app.message = None;
+            Task::none()
+        }
         Message::SystemTheme(mode) => {
             app.system_mode = mode;
             Task::none()
@@ -845,7 +940,13 @@ fn open_book(app: &mut App, path: PathBuf) -> Task<Message> {
             app.view_source = false;
             app.status = None;
             app.refresh();
-            Task::none()
+            // Python ran the local structure analysis inline on open (L5473),
+            // then started the deep AI pass (L5492). The two borrows of `app`
+            // here are disjoint fields (`book` and `config`), so they coexist.
+            if let Some(book) = app.book.as_mut() {
+                book.auto_analyze_structure(&app.config);
+            }
+            start_ai_structure_pass(app)
         }
         Opened::Failed(message) => {
             app.translation = message;
@@ -1053,9 +1154,17 @@ fn start_batch(app: &mut App) -> Task<Message> {
     };
     params.structure_block = structure_block;
 
-    // The AI structure pass (`start_ai_structure_pass`, L5494) is slice 6 — it
-    // needs the engine and a settings dialog, and until then the local
-    // analysis is the whole structure (§9.3).
+    // The AI structure pass (`start_ai_structure_pass`, L5900) starts here —
+    // after the structure block, before the worker. The first `book` borrow is
+    // dead by now (its last use was `ensure_structure` above), so NLL lets this
+    // take `app` mutably. Python asked the cost question *first*, so a
+    // cancelled Anthropic prompt never spent the request; here the pass runs
+    // regardless (§9.3).
+    let ai_task = if dialog.structure && app.config.structure_ai {
+        start_ai_structure_pass(app)
+    } else {
+        Task::none()
+    };
 
     let pending = PendingBatch {
         start: params.start,
@@ -1073,11 +1182,11 @@ fn start_batch(app: &mut App) -> Task<Message> {
     if let Some(body) = cost_body(app, book, &pending) {
         app.batch.pending = Some(pending);
         app.batch.cost = Some(body);
-        return Task::none();
+        return ai_task;
     }
 
     app.batch.pending = Some(pending);
-    launch_pending(app)
+    Task::batch([ai_task, launch_pending(app)])
 }
 
 /// The `anthropic_cost_body` paragraph, or `None` when no prompt is owed.
@@ -1111,9 +1220,11 @@ fn cost_body(app: &App, book: &Book, pending: &PendingBatch) -> Option<String> {
             ("a", &strings::num(pending.start + 1)),
             ("b", &strings::num(pending.end + 1)),
             ("model", &estimate.model),
-            ("tokens", &strings::num(tokens)),
-            ("in_tokens", &strings::num(estimate.input_tokens)),
-            ("out_tokens", &strings::num(estimate.output_tokens)),
+            // Token counts use Python's `f"{n:,}"` grouping (L5866), not the
+            // digit-localising `num` — page numbers `a`/`b` above stay `num`.
+            ("tokens", &strings::grouped(tokens)),
+            ("in_tokens", &strings::grouped(estimate.input_tokens)),
+            ("out_tokens", &strings::grouped(estimate.output_tokens)),
             ("usd", &format!("{:.2}", estimate.usd)),
             ("unknown", &unknown),
         ],
@@ -1292,8 +1403,8 @@ fn on_batch_quota(app: &mut App, message: String) {
     app.batch.handles = None;
     app.batch.paused = true;
     app.status = Some(strings::s("quota_status"));
-    // Python showed a `QMessageBox`; there is none, so the message goes to the
-    // output panel where the run's own text is (§9.3).
+    // The message goes to the output panel where the run's own text is, and —
+    // as in Python's `QMessageBox` (L6022) — into a modal notice as well.
     app.translation.push_str(&message);
     app.translation.push('\n');
     app.translation.push('\n');
@@ -1301,24 +1412,38 @@ fn on_batch_quota(app: &mut App, message: String) {
         app.page_label = book.page_label();
         app.stats = book.stats();
     }
+    app.message = Some(MessageBox {
+        title: strings::s("quota_title"),
+        body: message,
+    });
 }
 
 /// `on_batch_finished` / `on_batch_failed` (L6027/L6032): idle, then report.
 fn on_batch_finished(app: &mut App, message: String) -> Task<Message> {
     idle_after_batch(app);
-    app.status = Some(message);
-    // The `QMessageBox.information` had an OK button the user dismissed; the
-    // status bar's 6s hide is the closest thing to it.
+    // The `QMessageBox.information` (L6027) had an OK button the user
+    // dismissed; the modal stands in for it, and the status bar's 6s hide is
+    // the closest thing to it closing on its own.
+    app.status = Some(message.clone());
+    app.message = Some(MessageBox {
+        title: strings::s("batch_done_title"),
+        body: message,
+    });
     hide_after(app, 6000)
 }
 
 fn on_batch_failed(app: &mut App, message: String) -> Task<Message> {
     idle_after_batch(app);
     app.status = Some(strings::s("batch_failed_status"));
-    // …and the message itself, as with the quota stop.
+    // …and the message itself, as with the quota stop — into the panel and
+    // into the modal (L6032).
     app.translation.push_str(&message);
     app.translation.push('\n');
     app.translation.push('\n');
+    app.message = Some(MessageBox {
+        title: strings::s("error_title"),
+        body: message,
+    });
     // No hide is armed here: `on_batch_failed` (L6032) left the bar up, and a
     // failure the user has not read yet should not disappear (§9.3).
     Task::none()
@@ -1550,6 +1675,253 @@ fn reset_settings(app: &mut App) -> Task<Message> {
     task
 }
 
+/// `test_connection` (L3930) — the settings dialog's Test/Cancel button.
+///
+/// Python spun up an `ApiTestWorker` (L2075) and a 500 ms `_test_elapsed_timer`
+/// (L3943). iced has neither threads nor timers, so the worker is [`blocking`]
+/// and the ticker is a sleeping thread that sends elapsed seconds over an
+/// unbounded channel; [`Message::TestElapsed`] renders them. The elapsed line
+/// goes to the *dialog's* status, not the shell's, because Python wrote it to
+/// the dialog (L3946).
+///
+/// Pressing the button while a test is running *is* Cancel (L3930): the first
+/// branch below sets the in-flight test's cancel flag and returns.
+fn start_test_connection(app: &mut App) -> Task<Message> {
+    if let Some(state) = app.test.as_ref() {
+        if !state.done.load(Ordering::Relaxed) {
+            state.cancel.store(true, Ordering::Relaxed);
+            return Task::none();
+        }
+    }
+    let Some(dialog) = app.settings.as_ref() else {
+        return Task::none();
+    };
+    let config = dialog.collect();
+    // Python validated the *collected form* (L3936) and put the problem on the
+    // dialog's own status line, not the shell's.
+    if let Some(problem) = kaman_core::config::validate_config(&config) {
+        if let Some(dialog) = app.settings.as_mut() {
+            dialog.status = Some(format!("❌ {problem}"));
+        }
+        return Task::none();
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    app.test = Some(TestState {
+        cancel: Arc::clone(&cancel),
+        done: Arc::clone(&done),
+    });
+    // `_update_test_elapsed()` ran the moment the test started (L3946), so the
+    // first frame already shows the elapsed line rather than an empty one.
+    if let Some(dialog) = app.settings.as_mut() {
+        dialog.status = Some(strings::s_fmt(
+            "testing_elapsed",
+            &[
+                ("n", &strings::num(0)),
+                ("m", &strings::num(TEST_TIMEOUT_S)),
+            ],
+        ));
+    }
+
+    // The elapsed ticker — a sleeping thread, because iced has no timer API
+    // (§9.4 lesson 8). It stops as soon as `done` is set; when its sender is
+    // dropped the [`Task::run`] stream below ends.
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    let ticker_done = Arc::clone(&done);
+    std::thread::spawn(move || {
+        while !ticker_done.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(500));
+            if ticker_done.load(Ordering::Relaxed) {
+                break;
+            }
+            let elapsed = started.elapsed().as_secs();
+            if tx.unbounded_send(elapsed).is_err() {
+                break;
+            }
+        }
+    });
+
+    let test_task = blocking(
+        move || {
+            let cancel_w = Arc::clone(&cancel);
+            let deadline = started + Duration::from_secs(TEST_TIMEOUT_S);
+            let outcome = (|| -> Result<(bool, String), kaman_core::Error> {
+                let mut engine = make_engine(&config, None)?;
+                // The action borrows `cancel_w` and `deadline` (a `&Arc` and an
+                // `Instant` are both `Copy`), clones the flag *per attempt* so
+                // the boxed `ShouldContinue` is `'static`, and stays `FnMut` so
+                // `location_retry` can run it again on a location retry — the
+                // same shape as `book::page_translation`'s action (§9.4
+                // lesson 21).
+                let mut action = |e: &mut Box<dyn Engine>| {
+                    e.base_mut().set_test_mode(true);
+                    let cancel = Arc::clone(&cancel_w);
+                    e.base_mut().set_should_continue(Box::new(move || {
+                        !cancel.load(Ordering::Relaxed) && Instant::now() < deadline
+                    }));
+                    e.test()
+                };
+                book::location_retry(&config, &mut engine, &mut action)
+            })();
+            let (ok, message) = match outcome {
+                Ok((ok, message)) => (ok, message),
+                // `Error::Cancelled` covers both of Python's poll-loop
+                // outcomes; the cancel flag tells them apart (L3957).
+                Err(kaman_core::Error::Cancelled) => {
+                    if cancel_w.load(Ordering::Relaxed) {
+                        (false, strings::s("test_cancelled"))
+                    } else {
+                        (
+                            false,
+                            strings::s_fmt("test_timeout", &[("n", &strings::num(TEST_TIMEOUT_S))]),
+                        )
+                    }
+                }
+                Err(_) => (false, strings::s("test_failed_simple")),
+            };
+            // Stop the ticker before the message goes out, so no stale tick
+            // lands on a finished test.
+            done.store(true, Ordering::Relaxed);
+            (ok, message)
+        },
+        |(ok, message)| Message::TestDone(ok, message),
+    );
+
+    Task::batch([Task::run(rx, Message::TestElapsed), test_task])
+}
+
+/// `_on_test_done` (L3957): the test ended. The worker already set the
+/// ticker's stop flag; setting it again here is harmless and keeps the flag
+/// correct when a test is driven by message alone. `_ok` is carried for
+/// fidelity — Python's handler never read it.
+fn on_test_done(app: &mut App, _ok: bool, message: String) -> Task<Message> {
+    if let Some(state) = app.test.as_mut() {
+        state.done.store(true, Ordering::Relaxed);
+    }
+    if let Some(dialog) = app.settings.as_mut() {
+        dialog.status = Some(message);
+    }
+    Task::none()
+}
+
+/// `start_ai_structure_pass` (L5494): the deep AI structure pass. Python ran
+/// it after opening a book (L5473/L5492) and before a batch run (L5900).
+///
+/// Every guard is Python's (L5495): no pass while one is in flight, no book,
+/// an invalid config, a job already marked `ai`, or nothing to analyse.
+fn start_ai_structure_pass(app: &mut App) -> Task<Message> {
+    if app.ai_structure.is_some() || app.book.is_none() {
+        return Task::none();
+    }
+    if kaman_core::config::validate_config(&app.config).is_some() {
+        return Task::none();
+    }
+    // The sample and the existing structure are read here, on the calling
+    // thread, exactly as Python did (`doc.load_page` before the worker); only
+    // the request goes to a thread. Both come off the *open* book, so they are
+    // read before `app` is borrowed mutably below.
+    let (sample, structure, config, path) = {
+        let book = app.book.as_ref().expect("checked above");
+        let structure = book.structure();
+        let marked = structure
+            .as_ref()
+            .and_then(|value| value.get("ai"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if marked {
+            return Task::none();
+        }
+        let Some(sample) = book.ai_structure_sample() else {
+            return Task::none();
+        };
+        (sample, structure, app.config.clone(), book.path.clone())
+    };
+
+    app.status = Some(strings::s("structure_ai_running"));
+    app.ai_structure = Some(AiStructureState { path: path.clone() });
+
+    blocking(
+        move || ai_structure_run(&config, &sample, structure.as_ref()),
+        move |result| match result {
+            Some(structure) => Message::AiStructureDone { path, structure },
+            None => Message::AiStructureFailed,
+        },
+    )
+}
+
+/// The AI pass's worker body: build an engine, run the deep pass with the
+/// local structure as the merge base, retry on the location sentinel. `None`
+/// when the engine could not be built or the pass found nothing to add.
+fn ai_structure_run(
+    config: &Config,
+    sample: &str,
+    local: Option<&Value>,
+) -> Option<kaman_core::structure::AiStructure> {
+    let mut engine = make_engine(config, None).ok()?;
+    let local_shape = local.map(kaman_core::context::structure_shape);
+    // A named binding, as `page_translation` uses: the parameter and return
+    // types are annotated so the compiler can infer the closure before the
+    // `&mut dyn FnMut` coercion. `generate` is rebuilt per attempt because
+    // `ai_structure_pass` *moves* it and a location retry runs the action
+    // again.
+    let mut action = |e: &mut Box<dyn Engine>| -> Result<_, kaman_core::Error> {
+        let mut generate =
+            |prompt: &str, system: &str| e.generate(prompt, Some(system), None, false, None);
+        Ok(kaman_core::structure::ai_structure_pass(
+            &mut generate,
+            sample,
+            local_shape.as_ref(),
+            AI_STRUCTURE_MAX_CHARS,
+            &config.direction,
+        ))
+    };
+    book::location_retry(config, &mut engine, &mut action)
+        .ok()
+        .flatten()
+}
+
+/// `on_structure_ai_done` (L5527): store the merged structure against the job
+/// it came from — Python's anti-template-leak rule, so a pass that finishes
+/// after the user opened another book still lands on the right job. The
+/// `ai: true` flag is what makes [`start_ai_structure_pass`] skip the book
+/// next time. No `refresh()`: Python did not call one, and
+/// [`Book::structure`] reads the job on demand.
+fn on_ai_structure_done(
+    app: &mut App,
+    path: PathBuf,
+    structure: kaman_core::structure::AiStructure,
+) -> Task<Message> {
+    app.ai_structure = None;
+    let mut value = book::structure_to_value(&structure.shape);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("ai".to_string(), Value::Bool(structure.ai));
+    }
+    if app.book.as_ref().is_some_and(|book| book.path == path) {
+        if let Some(book) = app.book.as_mut() {
+            book.job.set_structure(Some(value.clone()));
+            let _ = book.job.save();
+        }
+        app.status = Some(strings::s("structure_ai_done"));
+    } else {
+        // The book it belongs to is not open: emit the job itself, as Python
+        // did, rather than leaving the structure in memory for nobody.
+        let mut job = JobStore::open(&path, &app.paths);
+        job.set_structure(Some(value));
+        let _ = job.save();
+    }
+    Task::none()
+}
+
+/// `on_structure_ai_failed` (L5540): Python ignored the worker's message here
+/// — the status line is the whole report — so do the same.
+fn on_ai_structure_failed(app: &mut App) -> Task<Message> {
+    app.ai_structure = None;
+    app.status = Some(strings::s("structure_ai_failed"));
+    Task::none()
+}
+
 /// `btn_get_key` (L2915): open the provider's key page in the browser.
 ///
 /// Python detected a browser per platform and fell back to a hint when it found
@@ -1616,6 +1988,40 @@ fn main() -> iced::Result {
 mod tests {
     use super::*;
 
+    /// One lock for every test that touches the config base.
+    ///
+    /// `set_config_base` writes a single process-global, and this suite runs on
+    /// parallel threads: two tests could leave the base pointing at each
+    /// other's folder between a `save()` and the `load()` that follows it. That
+    /// is what made
+    /// `a_provider_switch_stashes_and_restores_the_anthropic_gateway` read back
+    /// the default provider — its own config was on disk, correctly, in a
+    /// directory the dialog never looked at.
+    ///
+    /// A guard rather than a single-threaded runner because only the config
+    /// base is shared; the tests themselves are independent.
+    static CONFIG_BASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Pins the process-global config base for one test and hands back both the
+    /// lock and the matching [`Paths`].
+    ///
+    /// The caller must keep the guard alive for the whole test — dropping it
+    /// lets the next test repoint the base — and must assign the `Paths` to
+    /// `app.paths` so the app and the global agree.
+    ///
+    /// The mutex is **not reentrant**: [`batch_app`] already pins internally,
+    /// so a test that calls both must take the pin and the guard from
+    /// `batch_app` alone. Locking here and then calling `batch_app` deadlocks
+    /// the worker thread with the test that waits for it.
+    fn pin_config_base() -> (std::sync::MutexGuard<'static, ()>, Paths) {
+        let guard = CONFIG_BASE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let paths = Paths::temp();
+        kaman_core::config::set_config_base(Some(paths.base().to_path_buf()));
+        (guard, paths)
+    }
+
     /// Python's `on_src_changed` / `on_tgt_changed` double lock: asking one
     /// combo for the other's language moves that language across instead of
     /// leaving the two equal — and the swap is what gets persisted.
@@ -1624,7 +2030,7 @@ mod tests {
         // `apply_direction` saves, and `test_mode()` cannot see `cfg!(test)`
         // from inside kaman-core, so pin the config base here or the run
         // writes over the owner's real config.json.
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config {
             direction: "en2fa".to_string(),
             ..Config::default()
@@ -1677,7 +2083,7 @@ mod tests {
     /// make — that the panels agree with the job rather than with each other.
     #[test]
     fn a_refreshed_shell_reads_every_panel_from_the_book() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let paths = Paths::temp();
         let dir = paths.base().to_path_buf();
         let path = book::sample_book(&dir, "panel-book.pdf", 1);
@@ -1756,7 +2162,7 @@ mod tests {
     /// translation would otherwise lose the result.
     #[test]
     fn a_translation_is_stored_against_the_page_that_asked_for_it() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let paths = Paths::temp();
         let dir = paths.base().to_path_buf();
         let path = book::sample_book(&dir, "writeback.pdf", 1);
@@ -1817,7 +2223,7 @@ mod tests {
     // `next_page`/`prev_page` each own.
     #[test]
     fn the_view_toggle_and_the_page_turns_follow_the_book() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let paths = Paths::temp();
         let dir = paths.base().to_path_buf();
         let path = book::sample_book(&dir, "toggle.pdf", 1);
@@ -1852,7 +2258,7 @@ mod tests {
     /// indeterminate for the whole page.
     #[test]
     fn a_streaming_worker_reports_status_and_appends_partials() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config::default());
         app.paths = Paths::temp();
         app.busy = true;
@@ -1886,7 +2292,7 @@ mod tests {
     /// what greys the button out, so a second click is inert.
     #[test]
     fn cancel_sets_the_worker_flag_and_the_cancelling_status() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config::default());
         app.paths = Paths::temp();
         app.busy = true;
@@ -1912,7 +2318,7 @@ mod tests {
     /// what had streamed.
     #[test]
     fn a_cancelled_page_keeps_its_partials() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config::default());
         app.paths = Paths::temp();
         app.busy = true;
@@ -1937,7 +2343,7 @@ mod tests {
     /// what makes re-arming free — a stale timer cannot hide a newer message.
     #[test]
     fn a_stale_hide_timer_cannot_hide_a_newer_status() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config::default());
         app.paths = Paths::temp();
         app.status = Some(strings::s("page_done"));
@@ -1970,9 +2376,22 @@ mod tests {
     ///
     /// The config base is pinned first, as every other test here does: the run
     /// saves the job and the config, and `strings::UI_LANG` is process-global.
-    fn batch_app(name: &str) -> App {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
-        let paths = Paths::temp();
+    ///
+    /// The [`std::sync::MutexGuard`] comes back with the `App` because the pin
+    /// has to outlive the fixture — every update below reads and writes the
+    /// config, and another test repointing the global mid-run would send it to
+    /// the wrong folder.
+    ///
+    /// Because this pins internally and [`CONFIG_BASE_LOCK`] is **not
+    /// reentrant**, callers must not call [`pin_config_base`] themselves —
+    /// that is the double lock that used to hang the suite.
+    fn batch_app(name: &str) -> (App, std::sync::MutexGuard<'static, ()>) {
+        // The guard and the paths are returned rather than dropped here: the
+        // caller keeps the `App` alive across many updates, and the base must
+        // still point at this book's folder when it does. `batch_app` used to
+        // call `Paths::temp()` a second time, which named a *different*
+        // directory than the pinned base.
+        let (guard, paths) = pin_config_base();
         let dir = paths.base().to_path_buf();
         let path = book::sample_book(&dir, name, 2);
         let mut app = App::from_config(Config {
@@ -1987,11 +2406,10 @@ mod tests {
             Opened::Book(book) => *book,
             Opened::Failed(message) => panic!("{message}"),
         });
-        app.refresh();
         // Persist it: `open_settings` reads the config off disk (L5205), and a
         // config that was only ever in memory would read back as the defaults.
         let _ = app.config.save();
-        app
+        (app, guard)
     }
 
     /// `start_batch_dialog` (L5820) and `btn_start` (L4149): the modal opens
@@ -1999,7 +2417,7 @@ mod tests {
     /// estimate, and accepting hands the form's choices to a pending run.
     #[test]
     fn the_batch_form_becomes_a_pending_run() {
-        let mut app = batch_app("form.pdf");
+        let (mut app, _guard) = batch_app("form.pdf");
 
         // The dialog opens with Python's defaults: the whole book, "keep",
         // structure from the config, QC on.
@@ -2058,7 +2476,7 @@ mod tests {
     /// the run's own state rather than from a copy.
     #[test]
     fn pausing_a_run_relabels_the_button_and_resumes_it() {
-        let mut app = batch_app("pause.pdf");
+        let (mut app, _guard) = batch_app("pause.pdf");
         let _ = update(&mut app, Message::BatchBook);
         let _ = update(&mut app, Message::BatchStart);
 
@@ -2090,7 +2508,7 @@ mod tests {
     /// first page the job is missing — which is what `resume_from_missing` says.
     #[test]
     fn a_quota_stop_keeps_the_run_available() {
-        let mut app = batch_app("quota.pdf");
+        let (mut app, _guard) = batch_app("quota.pdf");
         let _ = update(&mut app, Message::BatchBook);
         let _ = update(&mut app, Message::BatchStart);
 
@@ -2130,7 +2548,7 @@ mod tests {
     /// the output — the whole book's stream is what the user reads afterwards.
     #[test]
     fn a_finished_run_idles_and_keeps_its_output() {
-        let mut app = batch_app("finish.pdf");
+        let (mut app, _guard) = batch_app("finish.pdf");
         let _ = update(&mut app, Message::BatchBook);
         let _ = update(&mut app, Message::BatchStart);
         let stream = app.translation.clone();
@@ -2158,7 +2576,7 @@ mod tests {
     /// and stops doing so once the user turns a page themselves (L5630).
     #[test]
     fn live_following_stops_when_the_user_turns_a_page() {
-        let mut app = batch_app("follow.pdf");
+        let (mut app, _guard) = batch_app("follow.pdf");
         let _ = update(&mut app, Message::BatchBook);
         let _ = update(&mut app, Message::BatchStart);
         assert!(app.batch.following, "a fresh run follows its worker");
@@ -2178,7 +2596,7 @@ mod tests {
     /// separator, the way Qt's three `append` calls did.
     #[test]
     fn a_finished_page_is_appended_under_its_separator() {
-        let mut app = batch_app("append.pdf");
+        let (mut app, _guard) = batch_app("append.pdf");
         let _ = update(&mut app, Message::BatchBook);
         let _ = update(&mut app, Message::BatchStart);
         let before = app.translation.len();
@@ -2214,8 +2632,9 @@ mod tests {
     /// seeding (L5205).
     #[test]
     fn the_settings_dialog_opens_seeded_from_the_config() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
-        let mut app = batch_app("settings.pdf");
+        // `batch_app` pins the base itself and returns the guard; pinning here
+        // as well would deadlock, since the mutex is not reentrant.
+        let (mut app, _guard) = batch_app("settings.pdf");
 
         // `has_job` is the guard on the template editors, so an open book is
         // what makes them live.
@@ -2242,9 +2661,9 @@ mod tests {
     /// there would read back as the defaults.
     #[test]
     fn a_provider_switch_stashes_and_restores_the_anthropic_gateway() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, paths) = pin_config_base();
         let mut app = App::from_config(Config::default());
-        app.paths = Paths::temp();
+        app.paths = paths.clone();
         // A saved config, so the dialog opened below starts on the gateway.
         let config = Config {
             provider: kaman_core::config::Provider::Anthropic,
@@ -2257,6 +2676,14 @@ mod tests {
 
         let _ = update(&mut app, Message::Settings);
         let dialog = app.settings.as_ref().expect("up");
+        if cfg!(debug_assertions) && std::env::var("KAMAN_DBG").is_ok() {
+            eprintln!(
+                "DBG base={:?} paths={:?} loaded={:?}",
+                app.paths.base(),
+                app.paths.config_file(),
+                dialog.cfg.provider
+            );
+        }
         assert_eq!(dialog.cfg.provider, kaman_core::config::Provider::Anthropic);
         // `open` seeds the memory from the field *after* the provider switch,
         // so a stored custom gateway is already remembered.
@@ -2314,8 +2741,9 @@ mod tests {
     /// book's stored structure rather than replacing it.
     #[test]
     fn a_settings_save_keeps_the_unmanaged_fields_and_merges_the_template() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
-        let mut app = batch_app("save.pdf");
+        // `batch_app` pins the base itself and returns the guard; pinning here
+        // as well would deadlock, since the mutex is not reentrant.
+        let (mut app, _guard) = batch_app("save.pdf");
         let _ = update(&mut app, Message::Settings);
 
         // The dialog is seeded from the config on disk, and `save` re-reads it
@@ -2379,8 +2807,7 @@ mod tests {
     /// not close it, and closing it here would lose the confirmation.
     #[test]
     fn a_settings_reset_keeps_the_keys_and_reopens_the_dialog() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
-        let mut app = batch_app("reset.pdf");
+        let (mut app, _guard) = batch_app("reset.pdf");
         let _ = update(&mut app, Message::Settings);
 
         let _ = update(&mut app, Message::SettingsReset);
@@ -2410,7 +2837,7 @@ mod tests {
     /// form whose start button could only fail.
     #[test]
     fn a_validation_failure_opens_settings_instead_of_the_batch_form() {
-        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let (_guard, _paths) = pin_config_base();
         let mut app = App::from_config(Config {
             // The default config has no key, so `validate_config` fails.
             direction: "en2fa".to_string(),
@@ -2441,5 +2868,99 @@ mod tests {
         app.status = None;
         let _ = update(&mut app, Message::TranslatePage);
         assert!(app.settings.is_some(), "the page path redirects too");
+    }
+
+    /// `test_connection` (L3930) validates the *collected form*, not the saved
+    /// config: with no key the test button puts the problem on the dialog's own
+    /// status line and the worker never starts.
+    #[test]
+    fn the_connection_test_validates_the_live_form() {
+        let (_guard, _paths) = pin_config_base();
+        let mut app = App::from_config(Config {
+            // The default config has no key, so `validate_config` fails.
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        });
+        // Persist it: `open_settings` reads the config off disk (L5205).
+        let _ = app.config.save();
+
+        let _ = update(&mut app, Message::Settings);
+        assert!(app.settings.is_some(), "the dialog is up");
+        let _ = update(&mut app, Message::SettingsTest);
+        // No test ran: the status line carries the validation problem.
+        assert!(app.test.is_none(), "the worker never started");
+        let status = app
+            .settings
+            .as_ref()
+            .expect("up")
+            .status
+            .clone()
+            .expect("the status line is set");
+        assert!(
+            status.starts_with('❌'),
+            "the problem is on the dialog's status: {status:?}"
+        );
+    }
+
+    /// `start_ai_structure_pass` (L5494) and `on_structure_ai_done` (L5527):
+    /// the pass marks the book's job `ai: true`, and a marked book is never
+    /// passed again.
+    #[test]
+    fn the_ai_structure_pass_marks_the_job_and_skips_a_marked_book() {
+        let (mut app, _guard) = batch_app("ai.pdf");
+        let path = app.book.as_ref().expect("a book").path.clone();
+
+        // The pass starts: the sample exists and the job is not yet marked.
+        let _task = start_ai_structure_pass(&mut app);
+        assert!(app.ai_structure.is_some(), "the pass is in flight");
+
+        // The worker's result lands on the job — `ai: true` included.
+        let _ = update(
+            &mut app,
+            Message::AiStructureDone {
+                path: path.clone(),
+                structure: kaman_core::structure::AiStructure {
+                    shape: kaman_core::context::StructureShape::default(),
+                    ai: true,
+                },
+            },
+        );
+        assert!(app.ai_structure.is_none(), "the pass is cleared");
+        let structure = app
+            .book
+            .as_ref()
+            .expect("a book")
+            .structure()
+            .expect("stored");
+        assert_eq!(structure.get("ai"), Some(&Value::Bool(true)));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("structure_ai_done").as_str())
+        );
+
+        // …and the mark makes the next pass a no-op.
+        let _task = start_ai_structure_pass(&mut app);
+        assert!(app.ai_structure.is_none(), "a marked book is skipped");
+    }
+
+    /// `on_batch_quota` (L6020) raises the run's `QMessageBox` notice, and its
+    /// OK button (`Message::MessageBoxOk`) dismisses it.
+    #[test]
+    fn the_batch_quota_notice_is_a_dismissible_message_box() {
+        let (mut app, _guard) = batch_app("quota.pdf");
+        let _ = update(&mut app, Message::BatchBook);
+        let _ = update(&mut app, Message::BatchStart);
+        assert!(app.message.is_none(), "no notice while the run is going");
+
+        let _ = update(
+            &mut app,
+            Message::BatchEvent(BatchEvent::Quota("429".to_string())),
+        );
+        let message = app.message.clone().expect("the notice is up");
+        assert_eq!(message.title, strings::s("quota_title"));
+        assert!(message.body.contains("429"));
+
+        let _ = update(&mut app, Message::MessageBoxOk);
+        assert!(app.message.is_none(), "OK dismissed it");
     }
 }

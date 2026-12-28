@@ -572,7 +572,13 @@ fn display_string(value: &Value) -> String {
 }
 
 /// Read the six fields `build_book_context` needs out of a structure `Value`.
-fn structure_shape(value: &Value) -> StructureShape {
+///
+/// Public because the app's AI structure pass needs it too: the job stores the
+/// structure as a `Value`, while [`ai_structure_pass`] takes the typed
+/// [`StructureShape`] as the structure to merge *into*. Unknown keys are not
+/// modelled — `ai_summary` and the four lists are all that survive a round
+/// trip, which is the same set the app writes back.
+pub fn structure_shape(value: &Value) -> StructureShape {
     let str_list = |key: &str| -> Vec<String> {
         value
             .get(key)
@@ -959,5 +965,36 @@ mod tests {
         let ctx = BookContext::build(Some(&NoSource), None, None, None);
         assert!(ctx.is_empty());
         assert!(ctx.chapter.is_empty());
+    }
+
+    /// `structure_shape` is the six-field read the AI structure pass merges
+    /// into, so it must take the stored `Value` exactly as `build_book_context`
+    /// does — including Python's `str(item)` for a non-string entry.
+    #[test]
+    fn structure_shape_reads_the_six_fields_and_tolerates_junk() {
+        let value = serde_json::json!({
+            "toc": ["Preface", 7, null],
+            "headings": ["Chapter 1"],
+            "labels": ["Activities"],
+            "ai_summary": "a Freud collection",
+            "glossary": [{"source": "Ich", "target": "فرابن"}],
+            "names": ["Freud"],
+            "glossary_candidates": ["ignored"],
+            "ai": true,
+        });
+        let shape = structure_shape(&value);
+        // `str(item)` on a number and on `None`: "7" and "".
+        assert_eq!(shape.toc, vec!["Preface", "7", ""]);
+        assert_eq!(shape.headings, vec!["Chapter 1"]);
+        assert_eq!(shape.labels, vec!["Activities"]);
+        assert_eq!(shape.ai_summary, "a Freud collection");
+        assert_eq!(shape.names, vec!["Freud"]);
+        assert_eq!(shape.glossary.len(), 1);
+
+        // A non-object is Python's `isinstance(structure, dict)` guard: the
+        // empty shape, not a panic.
+        let empty = structure_shape(&serde_json::json!("not a structure"));
+        assert!(empty.toc.is_empty() && empty.headings.is_empty());
+        assert!(empty.ai_summary.is_empty() && empty.glossary.is_empty());
     }
 }

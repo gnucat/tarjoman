@@ -30,8 +30,14 @@
 //!   settings dialog until slice 5, so the engine is built once per run.
 //! - **No `_stop_event`** (3.5.21's quota/parallel stop): it only ever gated
 //!   the parallel page path, which 3.6.18 removed.
-//! - **No `_call_with_location_retry`** — it lives with the connection probes
-//!   (slice 6), as in `book::page_translation`.
+//! - **The engine is not rebuilt on a settings change mid-run**, so a page that
+//!   follows a dialog save still uses the run's original engine. Python marked
+//!   the config dirty (`update_settings`, L2372) and the next page rebuilt; the
+//!   shell reopens `JobStore` on every page report but not the engine.
+//!
+//! The location retry *is* here: [`crate::book::location_retry`] wraps each
+//! page's `translate_page`, exactly as `_call_with_location_retry` wrapped
+//! `_one_page`'s call (L2429).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -496,31 +502,51 @@ fn one_page(
     };
 
     let mut should_continue = move || waiting(handles);
-    // The owned hook must be `'static`, so it takes its own handle set rather
-    // than borrowing the shell's.
-    let owned_handles = handles.clone();
-    let on_requests = move |count: usize| owned_handles.note_requests(page, count);
 
-    let hooks = PageHooks {
-        on_progress: Some(&mut on_progress),
-        on_partial: Some(&mut on_partial),
-        should_continue: Some(&mut should_continue),
-        on_requests: Some(Box::new(on_requests)),
-    };
-
-    let request = PageRequest {
-        direction: &job.direction,
-        structure_block: job.structure_block.as_deref(),
-        rich_context: &job.rich_context,
-        context_tail: context,
-        source_path: Some(job.source_path.as_str()),
+    // The request and the hooks are rebuilt per attempt because
+    // `translate_page` *moves* both, and [`location_retry`] may call this action
+    // a second time. Python's `lambda eng:` (L2429) did the same on every
+    // iteration of its retry loop. The three borrowed closures above stay put —
+    // `BatchHandles` is shared behind atomics, so a retry reuses them with the
+    // request counter and the streamed-character count intact.
+    //
+    // `on_requests` is the exception: `PageHooks::on_requests` is an owned
+    // `Box<dyn FnMut>`, so building it once outside and boxing it would move it
+    // on the first attempt and leave nothing to box on the retry. It takes its
+    // own handle clone per attempt instead — `BatchHandles` is `Clone` and
+    // `Send`, and the clone points at the same atomics.
+    // The call is in a block so `context`'s borrow ends here: it is a
+    // `&mut String`, and the `*context = context_tail` further down needs the
+    // slot free. `context` is *reborrowed* rather than moved into the closure —
+    // a `move` would take the `&mut` itself and leave nothing to write through.
+    let action_result = {
+        let context = &*context;
+        let mut action = move |engine: &mut Box<dyn Engine>| {
+            let request = PageRequest {
+                direction: &job.direction,
+                structure_block: job.structure_block.as_deref(),
+                rich_context: &job.rich_context,
+                context_tail: context,
+                source_path: Some(job.source_path.as_str()),
+            };
+            let owned_handles = handles.clone();
+            let on_requests = move |count: usize| owned_handles.note_requests(page, count);
+            let hooks = PageHooks {
+                on_progress: Some(&mut on_progress),
+                on_partial: Some(&mut on_partial),
+                should_continue: Some(&mut should_continue),
+                on_requests: Some(Box::new(on_requests)),
+            };
+            translate_page(&mut pdf_page, engine, &job.config, request, hooks)
+        };
+        crate::book::location_retry(&job.config, engine, &mut action)
     };
 
     let Translated {
         text,
         context_tail,
         source,
-    } = translate_page(&mut pdf_page, engine, &job.config, request, hooks)?;
+    } = action_result?;
 
     // 3.5.0: a fallback model is never silent — the notice is shown right
     // there, before the QC pass can overwrite the status line (L2446).

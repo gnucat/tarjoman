@@ -45,12 +45,13 @@ def esc(v):
 
 
 # Keys the Rust side needs that the Python table does not define: the reset
-# confirmation's two answers, which Python passed inline to `QMessageBox`'s
-# standard buttons (L3900) instead of putting in `STRINGS`.
+# confirmation's two answers and the batch run's message-box OK button, which
+# Python passed inline to `QMessageBox`'s standard buttons (L3900/L6022)
+# instead of putting in `STRINGS`.
 EXTRA = {
-    "fa": {"reset_yes": "بله", "reset_no": "خیر"},
-    "en": {"reset_yes": "Yes", "reset_no": "No"},
-    "ar": {"reset_yes": "نعم", "reset_no": "لا"},
+    "fa": {"reset_yes": "بله", "reset_no": "خیر", "ok_btn": "تأیید"},
+    "en": {"reset_yes": "Yes", "reset_no": "No", "ok_btn": "OK"},
+    "ar": {"reset_yes": "نعم", "reset_no": "لا", "ok_btn": "موافق"},
 }
 
 
@@ -161,6 +162,34 @@ def main():
     w("    }")
     w("}")
     w("")
+    w("/// Python's `f\"{n:,}\"` — thousands separators, and nothing else.")
+    w("///")
+    w("/// The digits and the comma stay ASCII whatever the UI language is,")
+    w("/// because that is where Python put them: the cost estimate's token")
+    w("/// counts are formatted with `:,` (L5866) and deliberately *not* passed")
+    w("/// through `num()`, so a fa UI reads `1,234,567` tokens next to Persian")
+    w("/// page numbers. [`num`] is the localising one; this is not.")
+    w("pub fn grouped(value: impl std::fmt::Display) -> String {")
+    w("    let text = value.to_string();")
+    w("    let (sign, digits) = if let Some(rest) = text.strip_prefix('-') {")
+    w("        (\"-\", rest)")
+    w("    } else if let Some(rest) = text.strip_prefix('+') {")
+    w("        (\"+\", rest)")
+    w("    } else {")
+    w("        (\"\", text.as_str())")
+    w("    };")
+    w("    let count = digits.chars().count();")
+    w("    let mut out = String::with_capacity(sign.len() + digits.len() * 4 / 3 + 1);")
+    w("    out.push_str(sign);")
+    w("    for (index, ch) in digits.chars().enumerate() {")
+    w("        if index != 0 && (count - index) % 3 == 0 {")
+    w("            out.push(',');")
+    w("        }")
+    w("        out.push(ch);")
+    w("    }")
+    w("    out")
+    w("}")
+    w("")
     w("#[cfg(test)]")
     w("mod tests {")
     w("    use super::*;")
@@ -179,8 +208,13 @@ def main():
     w('        assert_ne!(s("no_file"), fa);')
     w('        assert_eq!(num(12), "12");')
     w("        set_ui_lang(Lang::Ar);")
-    w('        assert_eq!(num(12), "١٢");')
+    w("        assert_eq!(num(12), \"١٢\");")
     w("        set_ui_lang(Lang::Fa);")
+    w("        // `:,` groups and does not localise (§ above).")
+    w("        assert_eq!(grouped(1234567u64), \"1,234,567\");")
+    w("        assert_eq!(grouped(999u64), \"999\");")
+    w("        assert_eq!(grouped(1000u64), \"1,000\");")
+    w("        assert_eq!(grouped(-12345i64), \"-12,345\");")
     w("        // Placeholders substitute.")
     w('        let page = s_fmt("page_label", &[("cur", "۱"), ("total", "۳")]);')
     w("        assert!(page.contains('۱') && page.contains('۳'));")

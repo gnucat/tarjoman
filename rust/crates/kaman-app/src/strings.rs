@@ -137,6 +137,7 @@ const FA: &[(&str, &str)] = &[
     ("next_page", "◀ صفحه بعد"),
     ("no_file", "هیچ فایلی انتخاب نشده است"),
     ("no_text_page", "(این صفحه متن استخراج‌پذیری ندارد — تصویر اسکن‌شده است)"),
+    ("ok_btn", "تأیید"),
     ("open_book", "انتخاب کتاب (PDF / EPUB)"),
     ("open_folder", "باز کردن پوشه"),
     ("open_folder_tip", "پوشهٔ ذخیرهٔ تنظیمات، کلید رمزنگاری‌شده و ترجمه‌های شما را در ویندوز باز می‌کند."),
@@ -363,6 +364,7 @@ const EN: &[(&str, &str)] = &[
     ("next_page", "Next page ▶"),
     ("no_file", "No file selected"),
     ("no_text_page", "(This page has no extractable text — it is a scanned image)"),
+    ("ok_btn", "OK"),
     ("open_book", "Open book (PDF / EPUB)"),
     ("open_folder", "Open folder"),
     ("open_folder_tip", "Opens the folder holding your settings, encrypted key and translations in Windows Explorer."),
@@ -589,6 +591,7 @@ const AR: &[(&str, &str)] = &[
     ("next_page", "◀ الصفحة التالية"),
     ("no_file", "لم يتم اختيار أي ملف"),
     ("no_text_page", "(هذه الصفحة بلا نص قابل للاستخراج — إنها صورة ممسوحة)"),
+    ("ok_btn", "موافق"),
     ("open_book", "فتح كتاب (PDF / EPUB)"),
     ("open_folder", "فتح المجلد"),
     ("open_folder_tip", "يفتح المجلد الذي يحوي إعداداتك ومفتاحك المشفر وترجماتك في مستكشف Windows."),
@@ -765,6 +768,34 @@ pub fn num(value: impl std::fmt::Display) -> String {
     }
 }
 
+/// Python's `f"{n:,}"` — thousands separators, and nothing else.
+///
+/// The digits and the comma stay ASCII whatever the UI language is,
+/// because that is where Python put them: the cost estimate's token
+/// counts are formatted with `:,` (L5866) and deliberately *not* passed
+/// through `num()`, so a fa UI reads `1,234,567` tokens next to Persian
+/// page numbers. [`num`] is the localising one; this is not.
+pub fn grouped(value: impl std::fmt::Display) -> String {
+    let text = value.to_string();
+    let (sign, digits) = if let Some(rest) = text.strip_prefix('-') {
+        ("-", rest)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        ("+", rest)
+    } else {
+        ("", text.as_str())
+    };
+    let count = digits.chars().count();
+    let mut out = String::with_capacity(sign.len() + digits.len() * 4 / 3 + 1);
+    out.push_str(sign);
+    for (index, ch) in digits.chars().enumerate() {
+        if index != 0 && (count - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +816,11 @@ mod tests {
         set_ui_lang(Lang::Ar);
         assert_eq!(num(12), "١٢");
         set_ui_lang(Lang::Fa);
+        // `:,` groups and does not localise (§ above).
+        assert_eq!(grouped(1234567u64), "1,234,567");
+        assert_eq!(grouped(999u64), "999");
+        assert_eq!(grouped(1000u64), "1,000");
+        assert_eq!(grouped(-12345i64), "-12,345");
         // Placeholders substitute.
         let page = s_fmt("page_label", &[("cur", "۱"), ("total", "۳")]);
         assert!(page.contains('۱') && page.contains('۳'));
