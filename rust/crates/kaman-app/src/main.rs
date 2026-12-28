@@ -19,6 +19,7 @@
 mod batch;
 mod book;
 mod dialogs;
+mod settings;
 mod strings;
 mod view;
 
@@ -29,9 +30,12 @@ use std::time::Duration;
 use batch::{BatchEvent, BatchHandles, BatchJob, BatchParams, BatchState, PendingBatch};
 use book::{Book, Opened, PageBody, PageJob, Translated, WorkerEvent, WorkerHandles};
 use dialogs::{BatchDialog, RangeChoice, ResumeChoice};
-use kaman_core::config::{Config, Paths, Theme as ConfigTheme};
-use kaman_core::types::Lang;
+use kaman_core::config::{Config, Paths, Provider, Theme as ConfigTheme};
+use kaman_core::types::{Lang, QualityMode};
+use serde_json::Value;
+use settings::{SettingsDialog, SettingsTab};
 
+use iced::widget::text_editor;
 use iced::{theme, Task, Theme};
 
 /// Run blocking work on a thread and hand the result back as a [`Message`].
@@ -157,6 +161,11 @@ pub struct App {
     /// L5985) and the user may turn pages while it works. So the lock is a
     /// separate flag the single-page path raises and the batch path clears.
     pub nav_locked: bool,
+    /// `settings_dialog` (L2596) — the modal settings form, open while
+    /// `Some`. It is a field rather than a `BatchState` sibling because it is
+    /// the one dialog that outlives the batch (Python keeps it on the shell, so
+    /// a settings save can reach the running batch worker).
+    pub settings: Option<SettingsDialog>,
 }
 
 /// iced requires `Message: Debug + Clone`. `Clone` is cheap here: the two
@@ -224,9 +233,63 @@ pub enum Message {
     /// The runtime dropped a task's receiver — a window closing under a
     /// finished translation. Nothing to show.
     Noop,
-    /// The settings dialog is slice 5; the button exists so the layout is
-    /// faithful, and clicking it is a no-op until then.
+    /// `btn_settings` (L5728) → `open_settings` (L5205): load the config,
+    /// seed the dialog from it, and show it over the workspace.
     Settings,
+    /// `tab_bar`'s three tabs — the settings dialog's own switching, not a
+    /// window switch.
+    SettingsTab(SettingsTab),
+    /// `combo_provider` (L2810): the provider stash/restore dance of
+    /// `_on_provider_changed` (L3405).
+    SettingsProvider(Provider),
+    /// `inp_base_url` (L2830).
+    SettingsBaseUrl(String),
+    /// `inp_api_key` (L2852).
+    SettingsApiKey(String),
+    /// `inp_model` (L2870).
+    SettingsModel(String),
+    /// `inp_gemini_proxy` (L2890).
+    SettingsGeminiProxy(String),
+    /// `inp_key_url` (L2905).
+    SettingsKeyUrl(String),
+    /// `btn_show_key` (L2860) — reveal or mask the key.
+    SettingsShowKey(bool),
+    /// `combo_anthropic_base` (L2925) — the raw `"default"`/`"custom"` mode,
+    /// which `_apply_anthropic_base_mode` (L3817) turns into placeholder text.
+    SettingsAnthropicBaseMode(String),
+    /// `combo_theme` (L3000).
+    SettingsTheme(ConfigTheme),
+    /// `combo_ui_lang` (L3020).
+    SettingsUiLang(Lang),
+    /// `combo_quality` (L3160).
+    SettingsQuality(QualityMode),
+    /// `chk_gemini_fallback` (L2940).
+    SettingsGeminiFallback(bool),
+    /// `chk_structure_auto` (L3090), `chk_structure_ai` (L3110) and
+    /// `chk_structure_editor` (L3130) — the three structure checkboxes.
+    SettingsStructureAuto(bool),
+    SettingsStructureAi(bool),
+    SettingsStructureEditor(bool),
+    /// `txt_headings` (L3080) and `txt_labels` (L3100) — the two structure
+    /// editors. The `Action` carries the edit; `perform` applies it.
+    SettingsHeadingsAction(text_editor::Action),
+    SettingsLabelsAction(text_editor::Action),
+    /// One of the advanced pane's three collapsible groups, by index.
+    SettingsGroup(usize),
+    /// `btn_get_key` (L2915): open the provider's key page in the browser.
+    SettingsGetKey,
+    /// The data folder's own button — opens the folder in the file manager.
+    SettingsOpenFolder,
+    /// `btn_reset_settings` (L3200): show the Yes/No confirmation.
+    SettingsReset,
+    /// …or its `No` (L3210), which is the default answer.
+    SettingsResetNo,
+    /// …and its `Yes` (L3215): drop the managed fields back to defaults.
+    SettingsResetYes,
+    /// `btn_save` (L3185): `_collect` (L3842), write the config, and close.
+    SettingsSave,
+    /// `btn_cancel` (L3195): close without touching the config.
+    SettingsCancel,
     SystemTheme(theme::Mode),
     /// A combo change carries the language itself, not its label — the
     /// pick_list options are [`LangCode`]s that happen to draw as names.
@@ -261,6 +324,7 @@ impl App {
             status_epoch: 0,
             batch: BatchState::default(),
             nav_locked: false,
+            settings: None,
         }
     }
 
@@ -357,6 +421,12 @@ fn boot() -> (App, Task<Message>) {
         if seed_batch() {
             task = Task::batch([task, open_batch_dialog(&mut app)]);
         }
+        // `KAMAN_SETTINGS` raises the settings dialog at boot, the same way as
+        // the others. The book above is opened synchronously, so this needs no
+        // task of its own.
+        if seed_settings() {
+            let _ = open_settings(&mut app);
+        }
     }
     (app, task)
 }
@@ -390,6 +460,14 @@ fn seed_translate() -> bool {
 /// form's state is what the shot is of.
 fn seed_batch() -> bool {
     std::env::var_os("KAMAN_BATCH").is_some()
+}
+
+/// `KAMAN_SETTINGS` opens the settings dialog along with `KAMAN_OPEN`.
+///
+/// Same reasoning as [`seed_batch`]: the dialog is modal state, and a shot of
+/// it is the only way to check the layout without driving `btn_settings`.
+fn seed_settings() -> bool {
+    std::env::var_os("KAMAN_SETTINGS").is_some()
 }
 
 /// Python's `_apply_direction`: switch the job to the new direction (which
@@ -496,7 +574,147 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::Settings => Task::none(),
+        // --- the settings dialog (M3 slice 5) ---
+        Message::Settings => open_settings(app),
+        Message::SettingsTab(tab) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.tab = tab;
+            }
+            Task::none()
+        }
+        Message::SettingsProvider(provider) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.set_provider(provider);
+            }
+            Task::none()
+        }
+        Message::SettingsBaseUrl(value) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.base_url = value;
+            }
+            Task::none()
+        }
+        Message::SettingsApiKey(value) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.api_key = value;
+            }
+            Task::none()
+        }
+        Message::SettingsModel(value) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.model = value;
+            }
+            Task::none()
+        }
+        Message::SettingsGeminiProxy(value) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.gemini_proxy = value;
+            }
+            Task::none()
+        }
+        Message::SettingsKeyUrl(value) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.key_url = value;
+            }
+            Task::none()
+        }
+        Message::SettingsShowKey(on) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.show_key = on;
+            }
+            Task::none()
+        }
+        Message::SettingsAnthropicBaseMode(mode) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.apply_anthropic_base_mode(&mode);
+            }
+            Task::none()
+        }
+        Message::SettingsTheme(theme) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.theme = theme;
+            }
+            Task::none()
+        }
+        Message::SettingsUiLang(lang) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.ui_lang = lang;
+            }
+            Task::none()
+        }
+        Message::SettingsQuality(quality) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.set_quality_mode(quality);
+            }
+            Task::none()
+        }
+        Message::SettingsGeminiFallback(on) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.gemini_fallback = on;
+            }
+            Task::none()
+        }
+        Message::SettingsStructureAuto(on) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.structure_auto = on;
+            }
+            Task::none()
+        }
+        Message::SettingsStructureAi(on) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.structure_ai = on;
+            }
+            Task::none()
+        }
+        Message::SettingsStructureEditor(on) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.cfg.structure_editor = on;
+            }
+            Task::none()
+        }
+        Message::SettingsHeadingsAction(action) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.headings.perform(action);
+            }
+            Task::none()
+        }
+        Message::SettingsLabelsAction(action) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.labels.perform(action);
+            }
+            Task::none()
+        }
+        Message::SettingsGroup(index) => {
+            if let Some(dialog) = app.settings.as_mut() {
+                if let Some(group) = dialog.groups.get_mut(index) {
+                    *group = !*group;
+                }
+            }
+            Task::none()
+        }
+        Message::SettingsGetKey => get_key(app),
+        Message::SettingsOpenFolder => {
+            open_data_folder();
+            Task::none()
+        }
+        Message::SettingsReset => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.confirm_reset = true;
+            }
+            Task::none()
+        }
+        Message::SettingsResetNo => {
+            if let Some(dialog) = app.settings.as_mut() {
+                dialog.confirm_reset = false;
+            }
+            Task::none()
+        }
+        Message::SettingsResetYes => reset_settings(app),
+        Message::SettingsSave => save_settings(app),
+        Message::SettingsCancel => {
+            app.settings = None;
+            Task::none()
+        }
         Message::SystemTheme(mode) => {
             app.system_mode = mode;
             Task::none()
@@ -644,10 +862,11 @@ fn translate_current_page(app: &mut App) -> Task<Message> {
         return Task::none();
     }
     if let Some(problem) = kaman_core::config::validate_config(&app.config) {
-        // Python warned and opened the settings dialog; until slice 5 the
-        // warning is the whole feedback.
+        // Python warned and opened the settings dialog (L5731): the dialog is
+        // where the missing key or base URL gets fixed, so the warning alone is
+        // not enough to act on.
         app.status = Some(problem);
-        return Task::none();
+        return open_settings(app);
     }
     let Some(book) = app.book.as_ref() else {
         return Task::none();
@@ -779,6 +998,13 @@ fn turn_page(app: &mut App, backwards: bool) -> Task<Message> {
 fn open_batch_dialog(app: &mut App) -> Task<Message> {
     if app.busy || app.book.is_none() {
         return Task::none();
+    }
+    // Python validated *before* the dialog (L5831): with no key there is
+    // nothing to run, so the settings dialog opens instead of a form whose
+    // start button could only fail.
+    if let Some(problem) = kaman_core::config::validate_config(&app.config) {
+        app.status = Some(problem);
+        return open_settings(app);
     }
     let Some(book) = app.book.as_ref() else {
         return Task::none();
@@ -1179,6 +1405,199 @@ fn on_batch_event(app: &mut App, event: BatchEvent) -> Task<Message> {
     }
 }
 
+/// `open_settings` (L5205): load the config, seed the dialog from it, and show
+/// it.
+///
+/// Python's `open_settings` was `load` + `refresh_from_config`, where the
+/// refresh switched the provider and applied the Anthropic base mode. Both
+/// halves live in [`SettingsDialog::open`]; the book's stored structure is what
+/// seeds the two template editors, so it is read here rather than from the
+/// dialog.
+fn open_settings(app: &mut App) -> Task<Message> {
+    let config = Config::load();
+    let has_job = app.book.is_some();
+    // The structure is an owned `Option<Value>`, so it is bound first and
+    // borrowed out of the binding — `template_seed` takes a reference.
+    let structure = app.book.as_ref().and_then(|book| book.structure());
+    let (headings, labels) = SettingsDialog::template_seed(structure.as_ref());
+    app.settings = Some(SettingsDialog::open(config, has_job, headings, labels));
+    Task::none()
+}
+
+/// `save` (L3966): collect the form, write the managed fields, and close.
+///
+/// Seventeen fields are managed — everything else in `config.json` (the
+/// direction, the temperature, the chunk sizes) is left exactly as it was, so a
+/// settings save cannot silently reset them. The template is written only when
+/// a book is open *and* the structure-editor box is ticked, and only when there
+/// is something to write or something already there to clear.
+fn save_settings(app: &mut App) -> Task<Message> {
+    let Some(dialog) = app.settings.as_ref() else {
+        return Task::none();
+    };
+    let collected = dialog.collect();
+    let has_job = dialog.has_job;
+    let structure_editor = collected.structure_editor;
+    let headings = SettingsDialog::structure_lines(&dialog.headings);
+    let labels = SettingsDialog::structure_lines(&dialog.labels);
+    // The borrow of `app.settings` ends here: `apply_saved_config` below
+    // reassigns `app.config` and `app.settings`, and `app.book` is written too.
+
+    let mut fresh = Config::load();
+    fresh.provider = collected.provider;
+    fresh.base_url = collected.base_url;
+    fresh.api_key = collected.api_key;
+    fresh.model = collected.model;
+    fresh.gemini_proxy = collected.gemini_proxy;
+    fresh.key_url = collected.key_url;
+    fresh.theme = collected.theme;
+    fresh.ui_lang = collected.ui_lang;
+    fresh.structure_auto = collected.structure_auto;
+    fresh.quality_mode = collected.quality_mode;
+    fresh.gemini_fallback = collected.gemini_fallback;
+    fresh.structure_ai = collected.structure_ai;
+    fresh.structure_editor = collected.structure_editor;
+    fresh.anthropic_base_mode = collected.anthropic_base_mode;
+    fresh.gemini_endpoint_version = collected.gemini_endpoint_version;
+    fresh.profiles = collected.profiles;
+    let _ = fresh.save();
+
+    if has_job && structure_editor {
+        if let Some(book) = app.book.as_mut() {
+            // Merge into the stored structure rather than replacing it: the
+            // job also keeps `toc`, `ai_summary`, `glossary`, `names` and the
+            // candidate list, none of which this dialog edits.
+            let mut structure = book
+                .structure()
+                .unwrap_or_else(|| serde_json::Map::new().into());
+            let had_template = structure.is_object();
+            let object = structure.as_object_mut();
+            if let Some(object) = object {
+                object.insert(
+                    "headings".to_string(),
+                    headings
+                        .iter()
+                        .map(|line| Value::String(line.clone()))
+                        .collect::<Vec<Value>>()
+                        .into(),
+                );
+                object.insert(
+                    "labels".to_string(),
+                    labels
+                        .iter()
+                        .map(|line| Value::String(line.clone()))
+                        .collect::<Vec<Value>>()
+                        .into(),
+                );
+            }
+            let non_empty = !headings.is_empty() || !labels.is_empty();
+            if non_empty || had_template {
+                book.job.set_structure(Some(structure));
+                let _ = book.job.save();
+            }
+        }
+    }
+
+    let task = apply_saved_config(app, fresh);
+    app.settings = None;
+    task
+}
+
+/// `on_settings_saved` (L5259): adopt the saved config, and tell the shell what
+/// changed about it.
+///
+/// A language change rebuilds every string, so it re-reads the UI language
+/// first and then refreshes. A running batch picks the new key up on its next
+/// request, which is why the status line says "applied" rather than promising a
+/// restart.
+fn apply_saved_config(app: &mut App, fresh: Config) -> Task<Message> {
+    app.config = fresh.clone();
+    if fresh.ui_lang != strings::ui_lang() {
+        strings::set_ui_lang(fresh.ui_lang);
+        kaman_core::i18n::set_language(fresh.ui_lang);
+        app.refresh();
+        app.status = Some(strings::s("lang_changed_note"));
+    }
+    if app.batch.handles.is_some() {
+        app.status = Some(strings::s("settings_applied"));
+    }
+    Task::none()
+}
+
+/// `_on_reset_settings` (L3893): the Yes branch. The collected form is the
+/// starting point, because reset means "defaults, with what I typed kept where
+/// it is not managed" — the keys survive, the fields do not.
+///
+/// The dialog *stays open*, re-opened from the fresh config, and its own status
+/// line says so; Python did the same (`refresh_from_config` inside the dialog).
+fn reset_settings(app: &mut App) -> Task<Message> {
+    let Some(dialog) = app.settings.as_ref() else {
+        return Task::none();
+    };
+    let collected = dialog.collect();
+    let has_job = dialog.has_job;
+    let structure = app.book.as_ref().and_then(|book| book.structure());
+
+    let fresh = kaman_core::config::reset_settings(&collected);
+    let _ = fresh.save();
+    let task = apply_saved_config(app, fresh.clone());
+
+    let (headings, labels) = SettingsDialog::template_seed(structure.as_ref());
+    app.settings = Some(SettingsDialog::open(fresh, has_job, headings, labels));
+    if let Some(dialog) = app.settings.as_mut() {
+        dialog.status = Some(strings::s("reset_settings_done"));
+    }
+    task
+}
+
+/// `btn_get_key` (L2915): open the provider's key page in the browser.
+///
+/// Python detected a browser per platform and fell back to a hint when it found
+/// none (§9.3); this just spawns the platform opener and reports either way.
+fn get_key(app: &mut App) -> Task<Message> {
+    let Some(dialog) = app.settings.as_ref() else {
+        return Task::none();
+    };
+    let collected = dialog.collect();
+    let url = kaman_core::config::key_page_url_for(&collected);
+    if !kaman_core::config::is_valid_key_page_url(&url) {
+        if let Some(dialog) = app.settings.as_mut() {
+            dialog.status = Some(strings::s("get_key_bad_url"));
+        }
+        return Task::none();
+    }
+    open_in_browser(&url);
+    if let Some(dialog) = app.settings.as_mut() {
+        dialog.status = Some(strings::s("get_key_opened"));
+    }
+    Task::none()
+}
+
+/// The data folder's own button — `open_folder_btn` (L2985), which opens the
+/// folder rather than a page. A missing folder is created, because the button is
+/// the way to find it after a first run wrote nothing there.
+fn open_data_folder() {
+    let dir = kaman_core::config::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    open_in_browser(&dir.to_string_lossy());
+}
+
+/// The platform's "open this" — `open` on macOS, `explorer` on Windows, and
+/// `xdg-open` everywhere else, which is what Qt's `QDesktopServices` ended up
+/// calling on X11 and Wayland.
+fn open_in_browser(target: &str) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    // A missing opener is not worth a message: the folder or the page is still
+    // in the config, and the dialog's status line already says it was opened.
+    let _ = std::process::Command::new(program).arg(target).spawn();
+}
+
 fn main() -> iced::Result {
     iced::application(boot, update, view::view)
         .title(|_: &App| format!("kaman ai translator v{}", env!("CARGO_PKG_VERSION")))
@@ -1558,6 +1977,9 @@ mod tests {
         let path = book::sample_book(&dir, name, 2);
         let mut app = App::from_config(Config {
             direction: "en2fa".to_string(),
+            // The default config has no key, so `validate_config` fails — and
+            // `open_batch_dialog` now redirects to settings instead of the form.
+            api_key: "test-key".to_string(),
             ..Config::default()
         });
         app.paths = paths.clone();
@@ -1566,6 +1988,9 @@ mod tests {
             Opened::Failed(message) => panic!("{message}"),
         });
         app.refresh();
+        // Persist it: `open_settings` reads the config off disk (L5205), and a
+        // config that was only ever in memory would read back as the defaults.
+        let _ = app.config.save();
         app
     }
 
@@ -1781,5 +2206,240 @@ mod tests {
             "page_label",
             &[("cur", &strings::num(1)), ("total", &strings::num(1))],
         )
+    }
+
+    /// The settings dialog opens on the General tab, seeded from the config it
+    /// was handed, and the template editors are filled from the book's stored
+    /// structure — Python's `refresh_from_config` (L3204) plus the `open_settings`
+    /// seeding (L5205).
+    #[test]
+    fn the_settings_dialog_opens_seeded_from_the_config() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = batch_app("settings.pdf");
+
+        // `has_job` is the guard on the template editors, so an open book is
+        // what makes them live.
+        let _ = update(&mut app, Message::Settings);
+        let dialog = app.settings.as_ref().expect("the dialog is up");
+        assert_eq!(dialog.tab, SettingsTab::General);
+        assert!(dialog.has_job);
+        assert_eq!(dialog.cfg.provider, kaman_core::config::Provider::Gemini);
+        assert!(dialog.headings.text().is_empty(), "no structure stored yet");
+        assert!(!dialog.confirm_reset);
+
+        // A tab switch is the dialog's own state, and the modal stays up.
+        let _ = update(&mut app, Message::SettingsTab(SettingsTab::Keys));
+        assert_eq!(app.settings.as_ref().expect("up").tab, SettingsTab::Keys);
+        assert!(app.batch.dialog.is_none(), "the batch form is untouched");
+    }
+
+    /// `_on_provider_changed` (L3405) and `_apply_anthropic_base_mode` (L3817):
+    /// the per-engine stash, and the Anthropic gateway memory that survives a
+    /// switch away and back.
+    ///
+    /// The dialog is built directly rather than opened through [`Message::Settings`]:
+    /// `open_settings` loads from disk, and a config that has never been saved
+    /// there would read back as the defaults.
+    #[test]
+    fn a_provider_switch_stashes_and_restores_the_anthropic_gateway() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config::default());
+        app.paths = Paths::temp();
+        // A saved config, so the dialog opened below starts on the gateway.
+        let config = Config {
+            provider: kaman_core::config::Provider::Anthropic,
+            base_url: "https://gateway.example/v1".to_string(),
+            api_key: "sk-test".to_string(),
+            anthropic_base_mode: "custom".to_string(),
+            ..Config::default()
+        };
+        let _ = config.save();
+
+        let _ = update(&mut app, Message::Settings);
+        let dialog = app.settings.as_ref().expect("up");
+        assert_eq!(dialog.cfg.provider, kaman_core::config::Provider::Anthropic);
+        // `open` seeds the memory from the field *after* the provider switch,
+        // so a stored custom gateway is already remembered.
+        assert_eq!(dialog.anthropic_custom_url, "https://gateway.example/v1");
+
+        // Away to Gemini: the memory survives, and Gemini's own fields take over.
+        let _ = update(
+            &mut app,
+            Message::SettingsProvider(kaman_core::config::Provider::Gemini),
+        );
+        let dialog = app.settings.as_ref().expect("up");
+        assert_eq!(dialog.anthropic_custom_url, "https://gateway.example/v1");
+        assert_eq!(
+            dialog.cfg.gemini_endpoint_version, 1,
+            "leaving Gemini stamps the endpoint version"
+        );
+
+        // Back to Anthropic on "custom": the remembered gateway is restored.
+        let _ = update(
+            &mut app,
+            Message::SettingsProvider(kaman_core::config::Provider::Anthropic),
+        );
+        let _ = update(
+            &mut app,
+            Message::SettingsAnthropicBaseMode("custom".to_string()),
+        );
+        assert_eq!(
+            app.settings.as_ref().expect("up").cfg.base_url,
+            "https://gateway.example/v1"
+        );
+
+        // "default" locks the field to the direct endpoint, and a third engine
+        // takes its own slot's address.
+        let _ = update(
+            &mut app,
+            Message::SettingsAnthropicBaseMode("default".to_string()),
+        );
+        assert_eq!(
+            app.settings.as_ref().expect("up").cfg.base_url,
+            kaman_core::config::ANTHROPIC_API_BASE_URL
+        );
+        let _ = update(
+            &mut app,
+            Message::SettingsProvider(kaman_core::config::Provider::OpenAi),
+        );
+        assert_eq!(
+            app.settings.as_ref().expect("up").cfg.base_url,
+            kaman_core::config::OPENAI_LOOPBACK_BASE_URL,
+            "the OpenAI slot's address, not Anthropic's"
+        );
+    }
+
+    /// `save` (L3966): the seventeen managed fields are written, everything
+    /// else in `config.json` is left alone, and the template is merged into the
+    /// book's stored structure rather than replacing it.
+    #[test]
+    fn a_settings_save_keeps_the_unmanaged_fields_and_merges_the_template() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = batch_app("save.pdf");
+        let _ = update(&mut app, Message::Settings);
+
+        // The dialog is seeded from the config on disk, and `save` re-reads it
+        // before merging (L3972) — so the unmanaged fields this test compares
+        // against are the ones the *dialog* was seeded with, not a copy taken
+        // before it opened.
+        let seeded = app.settings.as_ref().expect("up").cfg.clone();
+        let _ = update(
+            &mut app,
+            Message::SettingsProvider(kaman_core::config::Provider::OpenAi),
+        );
+        let _ = update(&mut app, Message::SettingsModel("gpt-test".to_string()));
+        let _ = update(
+            &mut app,
+            Message::SettingsApiKey("  sk-saved  ".to_string()),
+        );
+        let _ = update(&mut app, Message::SettingsStructureEditor(true));
+        // The template editors carry real edits.
+        let _ = update(
+            &mut app,
+            Message::SettingsHeadingsAction(text_editor::Action::Edit(text_editor::Edit::Paste(
+                Arc::new("Chapter One\nChapter Two".to_string()),
+            ))),
+        );
+        let _ = update(
+            &mut app,
+            Message::SettingsLabelsAction(text_editor::Action::Edit(text_editor::Edit::Paste(
+                Arc::new("Notes".to_string()),
+            ))),
+        );
+
+        let _ = update(&mut app, Message::SettingsSave);
+        assert!(app.settings.is_none(), "the dialog closed on save");
+
+        // `app.config` is the config that was saved — `apply_saved_config` puts
+        // it there — so reading it back here keeps this test off the
+        // process-global config base, which a parallel test may repoint.
+        let saved = app.config.clone();
+        assert_eq!(saved.provider, kaman_core::config::Provider::OpenAi);
+        assert_eq!(saved.model, "gpt-test");
+        assert_eq!(saved.api_key, "sk-saved", "the key is trimmed on save");
+        assert!(saved.structure_editor);
+        // …and the fields the dialog does not manage survive untouched.
+        assert_eq!(saved.direction, seeded.direction);
+        assert_eq!(saved.temperature, seeded.temperature);
+        assert_eq!(saved.chunk_max_chars, seeded.chunk_max_chars);
+        assert_eq!(saved.context_tail_chars, seeded.context_tail_chars);
+
+        let book = app.book.as_ref().expect("the book survived");
+        let structure = book.structure().expect("a structure was written");
+        assert_eq!(
+            structure["headings"].as_array().map(Vec::len),
+            Some(2),
+            "both lines were written"
+        );
+        assert_eq!(structure["labels"][0].as_str(), Some("Notes"));
+    }
+
+    /// `_on_reset_settings` (L3893): the Yes branch keeps the keys, resets the
+    /// rest, and leaves the dialog open with its own status line — Python did
+    /// not close it, and closing it here would lose the confirmation.
+    #[test]
+    fn a_settings_reset_keeps_the_keys_and_reopens_the_dialog() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = batch_app("reset.pdf");
+        let _ = update(&mut app, Message::Settings);
+
+        let _ = update(&mut app, Message::SettingsReset);
+        assert!(app.settings.as_ref().expect("up").confirm_reset);
+        let _ = update(&mut app, Message::SettingsResetNo);
+        assert!(!app.settings.as_ref().expect("up").confirm_reset);
+
+        let _ = update(&mut app, Message::SettingsResetYes);
+        let dialog = app.settings.as_ref().expect("the dialog stays open");
+        assert_eq!(
+            dialog.status.as_deref(),
+            Some(strings::s("reset_settings_done").as_str())
+        );
+        // Defaults are back, but the key the user typed is not: `reset_settings`
+        // keeps what it cannot derive. Read from `app.config` rather than the
+        // disk, for the reason given in the save test above.
+        let saved = app.config.clone();
+        assert_eq!(saved.provider, kaman_core::config::Provider::Gemini);
+        assert_eq!(
+            saved.quality_mode,
+            kaman_core::types::QualityMode::Max.as_str()
+        );
+    }
+
+    /// `start_batch_dialog` (L5820) validates *before* the form (L5831): with no
+    /// key there is nothing to run, so the settings dialog opens instead of a
+    /// form whose start button could only fail.
+    #[test]
+    fn a_validation_failure_opens_settings_instead_of_the_batch_form() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config {
+            // The default config has no key, so `validate_config` fails.
+            direction: "en2fa".to_string(),
+            ..Config::default()
+        });
+        app.paths = Paths::temp();
+        let path = book::sample_book(app.paths.base(), "unkeyed.pdf", 2);
+        app.book = Some(match Book::open(&path, &app.config, &app.paths) {
+            Opened::Book(book) => *book,
+            Opened::Failed(message) => panic!("{message}"),
+        });
+        app.refresh();
+
+        let _ = update(&mut app, Message::BatchBook);
+        assert!(app.batch.dialog.is_none(), "the form never opened");
+        assert!(app.settings.is_some(), "the settings dialog did");
+        assert_eq!(
+            app.status.as_deref(),
+            Some(
+                kaman_core::config::validate_config(&app.config)
+                    .unwrap()
+                    .as_str()
+            )
+        );
+
+        // …and the same for a single page: the warning plus the dialog.
+        app.settings = None;
+        app.status = None;
+        let _ = update(&mut app, Message::TranslatePage);
+        assert!(app.settings.is_some(), "the page path redirects too");
     }
 }

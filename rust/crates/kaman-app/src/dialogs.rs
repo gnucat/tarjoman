@@ -173,9 +173,14 @@ impl BatchDialog {
 /// iced has no modal, so a dialog is a `Stack` — the workspace behind it, then
 /// [`opaque`] around a centred panel, which swallows the clicks. Both the batch
 /// dialog and the cost question use this; [`BatchState::dialog`] and
-/// [`BatchState::cost`] are the two things that can be up.
+/// [`BatchState::dialog`] and
+/// [`BatchState::cost`] are the two things that can be up, and so is the
+/// settings dialog — which wins, because it is the thing the user opened last
+/// and the one the validation paths redirect to.
 pub fn overlay(app: &App) -> Element<'_, Message> {
-    let panel = if let Some(cost) = app.batch.cost.as_deref() {
+    let panel = if app.settings.is_some() {
+        crate::settings::panel(app)
+    } else if let Some(cost) = app.batch.cost.as_deref() {
         cost_panel(cost)
     } else if app.batch.dialog.is_some() {
         batch_panel(app)
@@ -367,7 +372,7 @@ fn batch_panel(app: &App) -> Element<'_, Message> {
 }
 
 /// `section_label` (L4051): the bold, muted section heading.
-fn section(label: String) -> Element<'static, Message> {
+pub(crate) fn section(label: String) -> Element<'static, Message> {
     text(label).font(crate::view::title_font()).size(13).into()
 }
 
@@ -396,7 +401,7 @@ fn hint(theme: &iced::Theme) -> iced::Color {
 }
 
 /// `btn_start`'s stylesheet (L4171): the accent fill, bold, on both themes.
-fn primary_button(theme: &iced::Theme, status: button::Status) -> button::Style {
+pub(crate) fn primary_button(theme: &iced::Theme, status: button::Status) -> button::Style {
     let mut style = button::primary(theme, status);
     style.background = Some(iced::Background::from(iced::Color::from_rgb(
         0.118, 0.251, 0.686,
@@ -418,7 +423,7 @@ fn modal_panel<'a>(body: Column<'a, Message>) -> Element<'a, Message> {
 
 /// The dialog's own panel background — `QPalette.Window` from the theme's
 /// palette (L4031), i.e. the window colour rather than a card.
-fn dialog_panel(theme: &iced::Theme) -> container::Style {
+pub(crate) fn dialog_panel(theme: &iced::Theme) -> container::Style {
     let mut style = container::rounded_box(theme);
     style.background = Some(iced::Background::from(theme.palette().background));
     // A shadow, because the scrim under the panel is flat: Qt's dialog window

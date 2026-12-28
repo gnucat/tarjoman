@@ -1117,6 +1117,46 @@ fn has_http_scheme(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// The page where the user obtains a key for the active engine — Python's
+/// `KEY_PAGE_URLS` table; OpenAI's entry is the editable profile field
+/// instead of the fixed table (flat `key_url` as the legacy fallback).
+pub fn key_page_url_for(cfg: &Config) -> String {
+    match cfg.provider {
+        Provider::OpenAi => {
+            let slot = cfg.profiles.get(Provider::OpenAi);
+            let stored = slot.key_url.as_deref().unwrap_or("");
+            // Python's `slot.get("key_url") or cfg.get("key_url") or ""`:
+            // the first *non-empty* value wins, then it is trimmed.
+            let chosen = if stored.is_empty() {
+                cfg.key_url.as_str()
+            } else {
+                stored
+            };
+            chosen.trim().to_string()
+        }
+        Provider::Gemini => "https://aistudio.google.com/app/apikey".to_string(),
+        Provider::Anthropic => "https://console.anthropic.com/settings/keys".to_string(),
+    }
+}
+
+/// Python's `is_valid_key_page_url`: https to any host counts, http only to
+/// a local test target (`localhost`, `127.0.0.1`, `::1`).
+pub fn is_valid_key_page_url(url: &str) -> bool {
+    let url = url.trim();
+    let host = match url_hostname(url) {
+        Some(host) => host,
+        None => return false,
+    };
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        true
+    } else if lower.starts_with("http://") {
+        matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+    } else {
+        false
+    }
+}
+
 // --------------------------------------------------------------------------
 // Small helpers used above
 // --------------------------------------------------------------------------
@@ -1419,5 +1459,44 @@ mod tests {
         assert_eq!(anthropic_prices("claude-sonnet-5-5"), Some((2.0, 10.0)));
         assert_eq!(anthropic_prices("claude-opus-4"), Some((15.0, 75.0)));
         assert_eq!(anthropic_prices("claude-unknown"), None);
+    }
+
+    #[test]
+    fn key_page_url_follows_provider() {
+        let mut cfg = Config::default();
+        cfg.provider = Provider::Gemini;
+        assert_eq!(
+            key_page_url_for(&cfg),
+            "https://aistudio.google.com/app/apikey"
+        );
+        cfg.provider = Provider::Anthropic;
+        assert_eq!(
+            key_page_url_for(&cfg),
+            "https://console.anthropic.com/settings/keys"
+        );
+        // OpenAI: an empty profile field falls back to the flat field.
+        cfg.provider = Provider::OpenAi;
+        cfg.key_url = "https://flat.example.com/keys".to_string();
+        assert_eq!(key_page_url_for(&cfg), "https://flat.example.com/keys");
+        // A non-empty profile field wins and is trimmed.
+        cfg.profiles.openai.key_url = Some("  https://prof.example.com/keys ".to_string());
+        assert_eq!(key_page_url_for(&cfg), "https://prof.example.com/keys");
+        // A whitespace-only field is non-empty (Python truthiness) but
+        // trims to "".
+        cfg.profiles.openai.key_url = Some("   ".to_string());
+        assert_eq!(key_page_url_for(&cfg), "");
+    }
+
+    #[test]
+    fn key_page_url_validation() {
+        assert!(is_valid_key_page_url("https://example.com/keys"));
+        assert!(!is_valid_key_page_url("http://example.com/keys"));
+        assert!(!is_valid_key_page_url("example.com/keys"));
+        assert!(!is_valid_key_page_url(""));
+        assert!(is_valid_key_page_url("http://127.0.0.1:8899/"));
+        assert!(is_valid_key_page_url("http://localhost:8899/"));
+        assert!(is_valid_key_page_url("http://[::1]:8899/keys"));
+        assert!(!is_valid_key_page_url("https://"));
+        assert!(is_valid_key_page_url("  https://example.com/keys  "));
     }
 }

@@ -5,7 +5,7 @@ Rebuild the Python/PyQt6 codebase (~17.4k LOC source, ~13.7k LOC tests) in Rust,
 (the thing `scripts/fetch_aether.py` fetches and `tunnel.py` runs).
 
 Status: **Phase 1 in progress** — `kaman-core` is ~95% ported (20 top-level
-modules + the `engines` and `extract` slices, 28 files, 27,488 LOC, 402 tests
+modules + the `engines` and `extract` slices, 28 files, 27,692 LOC, 404 tests
 green). The **iced spike is done and passed**: `kaman-app` renders Persian with
 full Arabic contextual shaping and bidi (6.0 MB stripped release binary), so D1
 is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 are
@@ -76,20 +76,21 @@ kaman-ai-translator/
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
     ├── scripts/
-    │   ├── gen_ui_strings.py    187  generates kaman-app's UI string table
+    │   ├── gen_ui_strings.py    199  generates kaman-app's UI string table
     │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
     │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png,
-    │                           m3-worker-{rtl,ltr}.png, m3-batch-{rtl,ltr}.png
+    │                           m3-worker-{rtl,ltr}.png, m3-batch-{rtl,ltr}.png,
+    │                           m3-settings-{ltr,rtl}.png
     └── crates/
-        ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
+        ├── kaman-core/         (lib — NO GUI deps; 27,692 LOC, 404 tests)
         │   └── src/
         │       ├── lib.rs               19 `pub mod` + re-exports
         │       ├── types.rs       284  Lang, QualityMode, PageRoute
         │       ├── error.rs       160  Message/Quota/Transient/Cancelled
         │       ├── i18n.rs        740  fa/en/ar tables, msg(), msg_fmt()
         │       ├── secrets.rs     280  DPAPI FFI + b64 + fallback log
-        │       ├── config.rs   1,423  Paths, Config, Profiles, migration
+        │       ├── config.rs   1,502  Paths, Config, Profiles, migration
         │       ├── jobs.rs        697  JobStore
         │       ├── chunking.rs    286  pack_units/split_long_unit/rolling_context
         │       ├── directions.rs 1,287 12 directions + prompt builders
@@ -119,23 +120,28 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–4 done — the app
-        │   ├── src/main.rs   1,785  App/Message/update: window chrome, theme,
+        ├── kaman-app/              ← M3, slices 1–5 done — the app
+        │   ├── src/main.rs   2,445  App/Message/update: window chrome, theme,
         │   │                    RTL, UI i18n, rfd pick, page turn, the worker
         │   │                    thread and its event stream, cancel, status hide,
-        │   │                    the batch state machine and its messages
+        │   │                    the batch state machine and its messages, the
+        │   │                    settings dialog's messages and its save/reset
         │   ├── src/book.rs   1,053  Book/PageJob: open, structure, navigation,
         │   │                    per-page translate worker, WorkerEvent and
         │   │                    WorkerHandles, stats, review, structure cache
         │   ├── src/batch.rs    871  the batch worker: BatchState/BatchParams,
         │   │                    BatchJob::gather, BatchEvent, pause/resume/
         │   │                    cancel, quota and delay guards (BatchWorker)
-        │   ├── src/dialogs.rs  509  the two modals: the whole-book form and the
-        │   │                    Anthropic cost question (QDialog port)
-        │   ├── src/view.rs     633  the bars + workspace, page image/text and
+        │   ├── src/settings.rs 1,115 the settings dialog: SettingsTab, the
+        │   │                    three panes, provider stash/reload, the
+        │   │                    Anthropic gateway memory, template editors
+        │   ├── src/dialogs.rs  514  the two modals: the whole-book form and the
+        │   │                    Anthropic cost question (QDialog port), plus the
+        │   │                    shared overlay/panel helpers
+        │   ├── src/view.rs     636  the bars + workspace, page image/text and
         │   │                    translation panels, status and progress bars,
         │   │                    the modal Stack (init_ui port)
-        │   ├── src/strings.rs  790  GENERATED — edit the generator, not this
+        │   ├── src/strings.rs  796  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
 ```
@@ -265,7 +271,7 @@ stays until parity (§5, M5).
 | 4 | `export` | ✅ done |
 | 5 | `engines` + `make_engine` + parallel cap | ✅ done |
 | 6 | `translate_page` — the page pipeline | ✅ **M2 done** |
-| — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (402 `#[test]` in-crate; integration scripts pending) |
+| — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (404 `#[test]` in-crate; integration scripts pending) |
 
 The core is functionally complete: every module of `kaman_core.py` has a Rust
 equivalent and the whole suite is green. What is left inside Phase 1 is the
@@ -359,8 +365,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 | 2 | Main window — page view, navigation, panels | ✅ **done** |
 | 3 | Worker lifecycle — busy lock, status, progress, cancel | ✅ **done** |
 | 4 | Batch dialog + batch worker (pause/resume/cancel) | ✅ **done** |
-| 5 | Settings dialog (4 tabs) + provider switching | ⬜ **next** |
-| 6 | Connection test, cost dialog, quota guard, fallback | ⬜ |
+| 5 | Settings dialog (3 tabs) + provider switching | ✅ **done** |
+| 6 | Connection test, cost dialog, quota guard, fallback | ⬜ **next** |
 | 7 | Export UI, reviewed marks | ⬜ |
 | 8 | Worker lifecycle, crash guard, close semantics | ⬜ |
 
@@ -500,6 +506,98 @@ Two things slice 1 deliberately left open, both recorded in §9.3: the
 paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
 has no iced `dropdown` equivalent yet.
 
+**Slice 5 — done.** `kaman-app` gained `settings.rs` (1,115): the settings
+window, the port of `SettingsDialog` (L2640). `SettingsTab {General, Keys,
+Advanced}`; `SettingsDialog` carries the form (`cfg`, the masked key, the
+dialog's own status line, the reset confirmation, the three advanced
+groups' open/closed state) plus the two template editors as `TextEditor`s and
+the Anthropic gateway memory. Five newtypes (`ProviderChoice`, `ThemeChoice`,
+`UiLangChoice`, `QualityChoice`, `AnthropicBaseChoice`) make each `pick_list`
+option draw as a localized label while the `Message` carries the raw value —
+the same carry-the-value-over-re-deriving rule lesson 10 established; the
+option type never appears in a message.
+
+**Three tabs, not four.** Python's fourth tab — *connection* — drove the Aether
+tunnel subsystem, which §1.2 drops. Without the tunnel there is nothing for it
+to configure, so its only job (open the provider's key page) moved onto the
+keys tab as a button, behind `_update_get_key_visibility`'s rule (L3476): the
+OpenAI button appears only once a key-page URL has been typed.
+
+**Provider switching is state, not a widget callback.** `_on_provider_changed`
+(L3405) stashes the typed values into the outgoing engine's profile, reloads
+the incoming engine's, re-stamps the Gemini endpoint version and re-labels
+every field. iced's `pick_list` hands the selection back as a `Message`, so
+that dance lives in `SettingsDialog::set_provider` and the view only draws the
+current `Config`; `config::switch_provider` does the stash/reload itself. The
+Anthropic *base-mode* memory — a custom gateway the user typed, kept across a
+switch to "default" and back (L3440) — is `SettingsDialog::anthropic_custom_url`,
+re-seeded on every landing on Anthropic exactly where Python re-seeded it, and
+`apply_anthropic_base_mode` (L3817) points the field at the direct endpoint or
+the remembered gateway. The field's enabled state is the view's job
+(`on_input_maybe`), driven off the mode.
+
+**`config.rs` gained `key_page_url_for` / `is_valid_key_page_url`** (L1123):
+the `KEY_PAGE_URLS` table plus the rule that https to any host counts and http
+only to a local test target. The OpenAI entry is the *editable* profile field
+(the flat `key_url` as the legacy fallback) rather than a fixed table entry.
+
+**The structure template editors** are `TextEditor`s (L3070-3104) inside the
+structure section, seeded from `book.structure()`'s `headings`/`labels` arrays
+and merged back into the stored structure on save — into the object, not over
+it, because the job also keeps `toc`, `ai_summary`, `glossary`, `names` and the
+candidate list that this dialog does not edit. They are enabled only when a
+book is open, which in iced means *attaching the `on_action` only then*: a
+0.14 `TextEditor` with no callback is inert, so the lock needs no disabled
+state. `SettingsDialog::template_seed` / `structure_lines` are the two
+seams, both unit-tested.
+
+**`main.rs` (2,445) gained 27 `Message::Settings*` variants** — the opener plus
+26 that carry a value — and their arms, `App::settings`, and eight free
+functions: `open_settings` (L5205's seeding — load, seed the template, open),
+`save_settings` (L3966), `apply_saved_config` (L5259 — a language change
+rebuilds every string and refreshes), `reset_settings` (L3893), `get_key`,
+`open_data_folder`, `open_in_browser` (the platform opener — `open` /
+`explorer` / `xdg-open`, where Qt's `QDesktopServices` ended up calling on X11
+and Wayland) and `seed_settings` (the `KAMAN_SETTINGS` boot seed).
+
+**Seventeen fields are managed; the rest of `config.json` is not.** A save
+re-reads the config from disk and overwrites only the seventeen the dialog
+owns, so the direction, the temperature and the chunk sizes a GUI run cannot
+reach survive a settings save — the trap lesson 9 recorded, closed at the
+source. Reset is the same contract read the other way: `reset_settings`
+(`Config::reset_settings`) keeps the keys, the server addresses and the engine
+profiles, and the dialog **stays open**, re-opened from the fresh config with
+its own status line saying so — Python did not close it either.
+
+**The validation redirect.** Both `translate_current_page` and
+`open_batch_dialog` validate *before* opening (§9.3): with no key there is
+nothing to run, so the settings dialog opens instead of a form whose start
+could only fail, and the shell's status line carries the validation message.
+This is why `batch_app`'s test fixture now sets an `api_key` and saves — the
+default config fails validation.
+
+`dialogs.rs`'s `overlay` now checks `app.settings` **first** — it is the thing
+the user opened last and the one the validation paths redirect to — and three
+helpers (`section`, `primary_button`, `dialog_panel`) went `pub(crate)` so the
+settings panel reuses the dialog chrome rather than re-declaring it.
+`view.rs`'s modal condition and `mirror_row` likewise. `gen_ui_strings.py`
+gained an `EXTRA` table for the two strings the Rust side needs that Python
+never put in `STRINGS` (it passed them inline to `QMessageBox`'s standard
+buttons): `reset_yes` / `reset_no` in fa/en/ar, regenerating `strings.rs` (796).
+
+Verified on screen in two configurations (`rust/docs/m3-settings-ltr.png`,
+`m3-settings-rtl.png`): the General tab up over a dimmed workspace in light and
+in dark — the engine / model / quality / structure sections with the Gemini
+model default, the three structure checkboxes, the seeded template editor, and
+the three tab buttons with the active one accented. Both shots are cropped to
+the dialog, so the workspace behind is only partly visible. `KAMAN_SETTINGS`
+is the seed that raises it at boot alongside `KAMAN_OPEN` (§9.4 lesson 14).
+The suite is now **43 app tests**: five in `main.rs` covering the open/seeding,
+the provider stash and the Anthropic gateway memory, the save's
+managed/unmanaged split and the template merge, the reset, and both validation
+redirects — plus two in `settings.rs` (the template seed and the editor's line
+trimming).
+
 **M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
 gate: whole-book translation with no GUI.
 
@@ -515,9 +613,9 @@ gate: whole-book translation with no GUI.
 
 ## 6. Testing strategy
 
-- **Core:** headless unit tests, 402 today. Tests live in-crate
+- **Core:** headless unit tests, 404 today. Tests live in-crate
   (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
-  check itself against Python continuously.
+  check itself against Python continuously. The app's own suite is 43.
 - **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
   side builds `PageDict` fixtures by hand instead, so layout rules are exercised
   without a real PDF. Real fixture books are still worth committing for M5.
@@ -651,12 +749,13 @@ Gaps opened by M3 slice 1 (the shell), recorded rather than hidden:
   the two colours the bars actually need (the hairline `#37362c`/`#c4b998` and
   the hint grey `#a39e93`/`#57534a`, in `view.rs`) and lets iced's own
   Light/Dark themes carry the rest. Whether the whole palette is worth porting
-  is a design question for slice 5, not a port defect yet.
+  stayed open through slice 5, which lifted only the settings dialog's own
+  colours (§9.3, slice 5); it is a design question, not a port defect yet.
 - **`btn_save` is a plain button.** Python's is a `QPushButton` with a
   three-item `QMenu` (save page / Markdown / HTML). iced's `dropdown` is not a
   button-with-menu, so the menu waits for slice 7 (export UI).
 - **The settings button is a no-op** until slice 5 owns the dialog; it exists
-  so the header layout is faithful.
+  so the header layout is faithful. *(Closed by slice 5.)*
 - **The status and progress bars are absent** — they appear with the workers in
   slice 3, and Python hides them while idle anyway. *(Closed by slice 3.)*
 - **`Config::direction` is the only persisted language state**, and the shell
@@ -727,6 +826,40 @@ Gaps opened by M3 slice 4 (the batch dialog + worker), recorded rather than hidd
 - **The modal is an overlay, not a second window.** No WM decoration and no
   `QDialog::exec` blocking; the `Stack` + scrim + shadow stand in, and modality
   is enforced by `opaque` swallowing clicks plus `nav_locked`.
+
+Gaps opened by M3 slice 5 (the settings dialog), recorded rather than hidden:
+
+- **The connection tab is gone with the tunnel.** Python's fourth tab drove the
+  Aether subsystem; the ported dialog has three. The key-page button moved onto
+  the keys tab, but the *tunnel* half of that button (the secure-connection
+  worker, the "open without secure connection" fallback, the per-attempt
+  progress line) has no counterpart (§1.3).
+- **The connection *test* button is slice 6.** Python's `btn_test`
+  (`test_connection`, L3165/L3927 — it becomes a Cancel while a test runs) is
+  the settings dialog's remaining button, and the engine's `test()` has existed
+  since M1, so this is wiring rather than new machinery.
+- **Get-key skips the browser probe.** Python detected a browser per platform
+  and showed a hint when it found none; `get_key` spawns the platform opener
+  (`open` / `explorer` / `xdg-open`) and reports either way, so the
+  "browser not recognised" branch is unreachable.
+- **Live batch settings are deferred.** Python's `BatchWorker.update_settings`
+  (L2371) marked the config dirty so the next page rebuilt the engine; here a
+  save mid-run reaches the config and says "applied to the rest of the
+  translation" (§9.4's lesson 9 is why the wording promises that), but the
+  running batch keeps the `BatchParams` it gathered at launch — only the *next*
+  run picks a new key up.
+- **The advanced "connection" group is empty for non-Gemini engines.** The
+  Gemini proxy row is Gemini-only content; the group's frame and header still
+  draw, with an empty body, exactly as `_adv_group` did for an empty body.
+- **No mono font, and the group chevrons are ‹ / ›.** Vazirmatn is the single
+  bundled face, so the collapsible groups use chevrons rather than Qt's
+  down/left/right arrows, and the direction mirrors with the layout. The
+  paper-and-ink palette gap above is *still* open: slice 5 lifted the settings
+  dialog's own colours (hint `#64748b`/`#a39e93`, data `#57534a`/`#b3aea0`,
+  arrow, group card) but not the whole stylesheet.
+- **The settings dialog's checkbox RTL is internal-order only.** A checkbox's
+  box and label are laid out by iced, so only the rows containing them are
+  mirrored by hand; a checkbox inside a mirrored row still draws box-first.
 
 ### 9.4 Porting-process lessons
 
@@ -894,3 +1027,51 @@ Worth keeping, because they recurred:
     compiled nothing afterwards: re-read every edited region, and run
     `cargo fmt` before trusting a hand-written one. (Lesson 3 is the no-op
     variant of the same trap.)
+22. **A bare `Column` paints nothing, so a `Scrollable` shows what is behind
+    it.** iced's `Column`/`Row` have no background at all, and a `Scrollable`'s
+    default style is an opaque `container::Style` — so an unstyled pane inside a
+    scrollable paints whatever the scrollable paints under its gaps (the scrim,
+    in the settings dialog). Two fixes, both needed: wrap the pane in a
+    `container(..).style(..)` with the panel's own background, and clear the
+    scrollable's own background. `scrollable::Style` has **no `Default`** — start
+    from the free function `scrollable::default(theme, status)` and mutate
+    `.container.background = None`.
+23. **A centred container with `Fill` height plus `max_height` paints only part
+    of its box.** `container(body).height(Length::Fill).max_height(680)` inside a
+    centring backdrop left the panel painting a band and showing the scrim
+    through the rest, because the centring parent hands a `Fill` child the whole
+    window and the cap then clips without repainting. Shrink-to-content (no
+    `height`) with a `max_height` is what works, and the tab body's own height is
+    then a fixed number chosen so the buttons stay inside the cap.
+24. **`set_config_base` is process-global, so a config test races a saving
+    test.** Lesson 9's trap in its second form: `Config::load()` reads the
+    *current* base, which another parallel test may have repointed while the
+    first was mid-assert. The settings tests were flaky until they stopped
+    reading the config through `Config::load()` at all and compared against
+    `app.config.clone()` — which `apply_saved_config` sets from the saved
+    config — and against the dialog's own seeded `cfg`. Prefer the value the
+    code under test already holds over re-reading it from shared state; this is
+    lesson 10's rule applied to the config rather than to the UI language.
+25. **`TextEditor::width` takes `Pixels` but `height` takes `Length`.** The
+    asymmetric signature is the one 0.14 trap here: `.width(Length::Fill)` is
+    E0308 while `.height(84.0)` is fine, so a fill-width editor is done by the
+    wrapping container. Related: two elided input lifetimes in one signature is
+    E0106 (`fn f(app: &App, d: &D) -> Element<'_, M>`) — name the output
+    lifetime. And a paste action is `text_editor::Action::Edit(text_editor::Edit::
+    Paste(Arc<String>))`, **`Arc<String>`**, not `String`; there is no
+    `text_editor::action` module.
+26. **An iced `TextEditor` with no `on_action` is the disabled state.** Qt's
+    `setEnabled(False)` has no iced equivalent for a text editor, so the lock is
+    "attach the callback only when the guard allows it" — the same contract
+    lesson 17 recorded for `pick_list` (guard in `update` plus a muted style),
+    read here from `SettingsDialog::has_job`. A widget that is inert without a
+    callback is also a widget that cannot be *drawn* disabled, so the guard must
+    live in `update` as well as in the view.
+27. **A `pick_list` option must be a type that carries the value.** iced renders
+    an option with `ToString` and hands the *option* back on select, so a label
+    string has to be turned back into the value the message needs — the
+    round-trip lesson 10 warned about. Five newtypes (`ProviderChoice`,
+    `ThemeChoice`, `UiLangChoice`, `QualityChoice`, `AnthropicBaseChoice`) each
+    `Display` as a localized label and expose `.provider()`/`.theme()`/… so the
+    message carries the raw type. A localized `String` cannot be a `const`, so
+    `AnthropicBaseChoice::all()` is a function, not an array constant.

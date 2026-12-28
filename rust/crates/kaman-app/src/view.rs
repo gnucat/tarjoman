@@ -76,7 +76,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // A modal is a `Stack`: the window underneath, then the dialog's opaque
     // panel over it. iced has no `QDialog::exec`, so the overlay *is* the
     // modality — it swallows the clicks and nothing behind it is reachable.
-    if app.batch.dialog.is_some() || app.batch.cost.is_some() {
+    if app.batch.dialog.is_some() || app.batch.cost.is_some() || app.settings.is_some() {
         // The `Stack` is `Shrink` by default and sizes itself to the base
         // layer's *compressed* intrinsic box, which would leave the overlay
         // covering less than the window — a `Fill` child needs the stack to
@@ -140,7 +140,10 @@ pub fn title_font() -> Font {
 /// Qt RTL lays a horizontal box out right-to-left, so the first child of a
 /// row lands on the right. iced has no layout direction, so the mirroring is
 /// done by hand: reversing the child order is the same layout, mirrored.
-fn mirror_row<'a>(app: &App, children: Vec<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
+pub(crate) fn mirror_row<'a>(
+    app: &App,
+    children: Vec<Element<'a, Message>>,
+) -> Vec<Element<'a, Message>> {
     if app.rtl() {
         children.into_iter().rev().collect()
     } else {

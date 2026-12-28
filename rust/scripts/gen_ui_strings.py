@@ -44,8 +44,20 @@ def esc(v):
     return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
+# Keys the Rust side needs that the Python table does not define: the reset
+# confirmation's two answers, which Python passed inline to `QMessageBox`'s
+# standard buttons (L3900) instead of putting in `STRINGS`.
+EXTRA = {
+    "fa": {"reset_yes": "بله", "reset_no": "خیر"},
+    "en": {"reset_yes": "Yes", "reset_no": "No"},
+    "ar": {"reset_yes": "نعم", "reset_no": "لا"},
+}
+
+
 def main():
     d = read_strings()
+    for lang, extra in EXTRA.items():
+        d.setdefault(lang, {}).update(extra)
     out = []
     w = out.append
     w("//! UI string table — the port of `STRINGS` in `translator_app_v3.py`")
