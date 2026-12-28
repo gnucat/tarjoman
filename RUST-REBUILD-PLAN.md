@@ -79,7 +79,8 @@ kaman-ai-translator/
     │   ├── gen_ui_strings.py    187  generates kaman-app's UI string table
     │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
-    │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png
+    │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png,
+    │                           m3-worker-{rtl,ltr}.png
     └── crates/
         ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
         │   └── src/
@@ -118,13 +119,16 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slices 1–2 done — the app
-        │   ├── src/main.rs     711  App/Message/update: window chrome, theme,
-        │   │                    RTL, UI i18n, rfd pick, page turn, translate
-        │   ├── src/book.rs     672  Book/PageJob: open, structure, navigation,
-        │   │                    per-page translate worker, stats, review
-        │   ├── src/view.rs     419  the bars + workspace, page image/text and
-        │   │                    translation panels (init_ui port)
+        ├── kaman-app/              ← M3, slices 1–3 done — the app
+        │   ├── src/main.rs     986  App/Message/update: window chrome, theme,
+        │   │                    RTL, UI i18n, rfd pick, page turn, the worker
+        │   │                    thread and its event stream, cancel, status hide
+        │   ├── src/book.rs     840  Book/PageJob: open, structure, navigation,
+        │   │                    per-page translate worker, WorkerEvent and
+        │   │                    WorkerHandles, stats, review
+        │   ├── src/view.rs     561  the bars + workspace, page image/text and
+        │   │                    translation panels, status and progress bars
+        │   │                    (init_ui port)
         │   ├── src/strings.rs  790  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
@@ -347,8 +351,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 |---|---|---|
 | 1 | Shell — window chrome, theme, RTL, UI i18n | ✅ **done** |
 | 2 | Main window — page view, navigation, panels | ✅ **done** |
-| 3 | Worker lifecycle — busy lock, status, progress, cancel | ⬜ **next** |
-| 4 | Batch dialog + batch worker (pause/resume/cancel) | ⬜ |
+| 3 | Worker lifecycle — busy lock, status, progress, cancel | ✅ **done** |
+| 4 | Batch dialog + batch worker (pause/resume/cancel) | ⬜ **next** |
 | 5 | Settings dialog (4 tabs) + provider switching | ⬜ |
 | 6 | Connection test, cost dialog, quota guard, fallback | ⬜ |
 | 7 | Export UI, reviewed marks | ⬜ |
@@ -401,10 +405,46 @@ line, and the RTL run mirroring the workspace with the translation column
 first. The `KAMAN_OPEN` seed is untested on purpose — it reads process-global
 env, which the parallel runner makes racy (§9.4 lesson 12).
 
-**Slice 3 is next**: the worker lifecycle — busy locking of every control,
-the status and progress bars, partial streaming through `PageHooks::on_partial`,
-and cancel. Slice 2 deliberately sends `PageHooks::default()`, so nothing
-streams yet.
+**Slice 3 — done.** `book.rs` (840) gained `WorkerEvent` (`Status` / `Partial` /
+`Done`), `WorkerHandles` — the channel half, the shared `Arc<AtomicBool>` cancel
+flag and the shared request counter — and
+`page_translation(job, Option<&WorkerHandles>)`, which wires the four
+`PageHooks` that Python's `SinglePageWorker` closed over its own signals.
+`main.rs` (986) gained the `App::cancel` / `App::status_epoch` fields, the
+`WorkerEvent` / `CancelTranslation` / `HideStatus` messages, a worker thread in
+`translate_current_page` feeding `Task::run(rx, Message::WorkerEvent)`, and
+`on_page_translated` / `on_page_failed` / `on_page_cancelled` / `hide_after`.
+`view.rs` (561) gained `status_bar` and `progress_row`, the `accent_color` /
+`track_color` / `combo_style` helpers, and a `mirror_row` helper that `hbar` and
+the progress row now share.
+
+What is ported: `set_busy` (L5671) locking every control Python disables while a
+worker runs — nav, both combos, translate, batch, save, view-source, reviewed and
+copy; the status bar with its cancel button and the 6s auto-hide; the
+indeterminate progress row; partial streaming into the panel through
+`PageHooks::on_partial`; cooperative cancel through `should_continue`; and the
+done / failed / cancelled endings, each with its own status line. The combo lock
+is enforced in `update` as well as drawn, because iced's `pick_list` has no
+disabled state (§9.4 lesson 17).
+
+Verified on screen in two configurations (`rust/docs/m3-worker-ltr.png`,
+`m3-worker-rtl.png`): a worker parked on a black-hole proxy so the busy state is
+still on screen when the shot is taken — locked bars, the accent status line,
+the progress row and a live Cancel button, mirrored in the RTL run. `KAMAN_TRANSLATE`
+is the seed that starts the first translation alongside `KAMAN_OPEN` (§9.4
+lesson 14).
+
+One bug this slice fixed in **already-committed** code: `nav()` passed `copy_live`
+where `actionable` wants `locked`, so Copy was enabled exactly when it should have
+been dark. The condition is now derived from the job (`Book::has_translation`)
+rather than from the panel text, which is what `refresh_current_page` (L5590)
+consults — and that fixes `chk_reviewed` too, since Python disables both in the
+same `else` branch. See §9.4 lesson 18.
+
+**Slice 4 is next**: the batch dialog and the batch worker — pause / resume /
+cancel across the whole book, `BatchWorker`'s per-page progress, and the quota
+and stop guards. The single-page worker's status bar grows `btn_pause` and the
+batch branch of `btn_cancel_batch` there.
 
 Two things slice 1 deliberately left open, both recorded in §9.3: the
 paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
@@ -568,7 +608,7 @@ Gaps opened by M3 slice 1 (the shell), recorded rather than hidden:
 - **The settings button is a no-op** until slice 5 owns the dialog; it exists
   so the header layout is faithful.
 - **The status and progress bars are absent** — they appear with the workers in
-  slice 3, and Python hides them while idle anyway.
+  slice 3, and Python hides them while idle anyway. *(Closed by slice 3.)*
 - **`Config::direction` is the only persisted language state**, and the shell
   writes it on every combo change. That is Python's behaviour, but it means a
   GUI run mutates the user's `config.json`; see §9.4 lesson 9 for the trap it
@@ -591,9 +631,29 @@ Gaps opened by M3 slice 2 (the main window), recorded rather than hidden:
 - **`translate_page` is called with `PageHooks::default()`.** No progress, no
   partial streaming, no cooperative cancel — those belong to slice 3's worker,
   and the page is translated to completion before the panel updates.
+  *(Closed by slice 3.)*
 - **The whole-book button is inert.** `Translate whole book` is drawn disabled
   because the batch worker is slice 4; the button exists so the nav row is
   faithful.
+
+Gaps opened by M3 slice 3 (the worker lifecycle), recorded rather than hidden:
+
+- **The single-page progress bar is a solid accent line, not a moving one.**
+  iced 0.14's `ProgressBar` is determinate-only and `SinglePageWorker` emits no
+  fraction, so the bar is drawn full for the whole page while `lbl_percent`
+  reads `…`; the pair stands in for Qt's indeterminate `setRange(0,0)`. A
+  genuinely indeterminate bar would need an animation the widget does not ship.
+- **`hide_after` is a sleeping thread, not a timer.** The iced runtime exposes no
+  timer, so every status message arms a thread that sleeps and then reports the
+  epoch it was armed for. The epoch makes re-arming free — a stale timer is
+  ignored — but it parks one thread per armed status for the length of its delay.
+  Slice 4's batch worker will need the same trick, or one shared ticker.
+- **Cancel is polled, not interrupted.** `should_continue` is checked before each
+  request and between chunks, exactly as Python's `check_cancel` was, so a page
+  already inside `generate` finishes its request before a cancel lands. Python
+  had the same latency; neither tree can abort a socket mid-read.
+- **The status bar carries Cancel only.** `btn_pause` and the batch branch of
+  `btn_cancel_batch` are slice 4; the frame and its layout are already there.
 
 ### 9.4 Porting-process lessons
 
@@ -702,3 +762,31 @@ Worth keeping, because they recurred:
     capturing. `import -window <id>` and `xwd -id` both fail; `import -window
     root` plus `convert -crop` at *absolute* geometry is the only path that
     worked, and `wmctrl -b add,above` unmaps the window instead of raising it.
+    The window can also flip back to `IsUnMapped` between attempts, so check the
+    map state on *every* iteration — a loop that captured on a stale frame
+    produced a shot of the desktop instead of the app, twice.
+17. **iced 0.14 API traps hit by slice 3**, each of which cost a cycle: the
+    runtime has **no timer** (`QTimer::singleShot` has no equivalent, so a delay
+    is a sleeping thread reporting an epoch); `ProgressBar` is
+    **determinate-only** — there is no `indeterminate()` and no spinner widget
+    anywhere in `iced_widget` 0.14; `Row`/`Column` default to `Length::Shrink`,
+    so a full-width row must say `.width(Length::Fill)`;
+    `use iced::widget::{column, row}` imports the helper *functions*, not the
+    modules, so `column::with_children(..)` is E0433 — the re-exported structs
+    (`iced::widget::Column::with_children`) are what work; and `pick_list` has
+    **no disabled state** (`Status` is `Active`/`Hovered`/`Opened`, and
+    `on_select` is required at construction), so a locked combo is a muted style
+    plus a guard in `update`. `progress_bar::Style` takes `iced::Background`
+    and `iced::Border`, both re-exported at the iced crate root.
+18. **Derive a control's enabled state from the model, never from what is drawn
+    on it.** `nav()` computed `copy_live` from `App::translation` and then passed
+    it where `actionable` wants `locked` — an inversion that lit Copy up on a page
+    whose panel held only the `click_translate` placeholder, and left it dark on
+    a page with a real translation. Two mistakes in one line: the flag was
+    already inverted at the call site (a `locked` parameter read as "live"), and
+    the condition read rendered text instead of the job, which is what
+    `refresh_current_page` (L5590) consults. Neither the type system nor the
+    tests caught it — the tests asserted on `App` fields and never on the drawn
+    widget — and it surfaced only by pixel-sampling a screenshot for iced's
+    disabled tint (`srgb(66,74,146)` against the enabled `srgb(88,101,242)`).
+    Where a state has no test, the screenshot is the test.

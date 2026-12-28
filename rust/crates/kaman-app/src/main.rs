@@ -21,8 +21,10 @@ mod strings;
 mod view;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
-use book::{Book, Opened, PageBody, PageJob, Translated};
+use book::{Book, Opened, PageBody, PageJob, Translated, WorkerEvent, WorkerHandles};
 use kaman_core::config::{Config, Paths, Theme as ConfigTheme};
 use kaman_core::types::Lang;
 
@@ -128,10 +130,20 @@ pub struct App {
     /// `lbl_page`, e.g. "Page: 1 / 12".
     pub page_label: String,
     /// `lbl_status`: the last status line (`page_done`, `preparing`, …).
+    /// `None` hides the status bar — `_hide_status_if_idle` (L5704).
     pub status: Option<String>,
     /// `set_busy(True)` — a translation is in flight. Every button that
     /// Python disabled while busy reads this.
     pub busy: bool,
+    /// The in-flight worker's cancel flag — `single_worker.cancel()` (L2264).
+    /// `None` when no worker is running; `Message::CancelTranslation` sets it.
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// `_status_hide_timer`'s generation (L4817). Each status message stamps
+    /// the epoch it armed a hide for; [`Message::HideStatus`] only hides when
+    /// its epoch still matches, so a stale timer cannot hide a newer message.
+    /// The iced runtime has no timer API, so the delay is a sleeping thread
+    /// (`hide_after`) rather than a `QTimer`.
+    pub status_epoch: u64,
 }
 
 /// iced requires `Message: Debug + Clone`. `Clone` is cheap here: the two
@@ -146,6 +158,18 @@ pub enum Message {
     /// The worker finished. The `Result` is what the panel or the status bar
     /// shows.
     Translated(Result<Translated, kaman_core::Error>),
+    /// A report from the in-flight worker — a status line, a streamed chunk
+    /// or the finished page. `Done` is the `result_ready`/`failed`/`cancelled`
+    /// signals collapsed into one; the slice-2 `Translated` arm above is kept
+    /// for the tests that drive `on_page_translated` directly.
+    WorkerEvent(WorkerEvent),
+    /// `btn_cancel_batch` (L6058): set the worker's cancel flag and show
+    /// `cancelling`. The worker stops at its next checkpoint and reports
+    /// `Done(Err(Cancelled))`.
+    CancelTranslation,
+    /// `_status_hide_timer` fired (L5704). Carries the epoch it was armed
+    /// for; ignored once a newer status has replaced it.
+    HideStatus(u64),
     /// `btn_copy`: put the panel's text on the clipboard.
     Copy(String),
     /// The clipboard action completed.
@@ -186,6 +210,8 @@ impl App {
             page_label: String::new(),
             status: None,
             busy: false,
+            cancel: None,
+            status_epoch: 0,
         }
     }
 
@@ -232,14 +258,17 @@ impl App {
         matches!(self.config.ui_lang, Lang::Fa | Lang::Ar)
     }
 
-    /// Whether `btn_copy` is live — `refresh_current_page` (L5594) enabled it
-    /// only when the current page had a stored translation.
+    /// Whether `btn_copy` and `chk_reviewed` are live — `refresh_current_page`
+    /// (L5590-5606) enabled both only when the current page had a stored
+    /// translation, and disabled both on the `click_translate` branch.
     ///
-    /// Read off [`App::translation`] rather than the job: the panel is what
-    /// gets copied (`copy_translation`, L6166), and an error message written
-    /// by `on_single_failed` is copied just as readily as a translation.
+    /// Read off the job, not off [`App::translation`]: the panel is where the
+    /// placeholder and the failure text land, so the panel alone would light
+    /// the buttons up on a page that has nothing stored. The copied text is
+    /// still the panel's (`copy_translation`, L6166) — that is what Python
+    /// copies, whatever enabled the button.
     pub fn translation_enabled(&self) -> bool {
-        self.book.is_some() && !self.translation.trim().is_empty()
+        self.book.as_ref().is_some_and(Book::has_translation)
     }
 }
 
@@ -254,6 +283,9 @@ fn boot() -> (App, Task<Message>) {
     };
     if let Some(path) = seed_path() {
         task = Task::batch([task, open_book(&mut app, path)]);
+        if seed_translate() {
+            task = Task::batch([task, translate_current_page(&mut app)]);
+        }
     }
     (app, task)
 }
@@ -268,6 +300,16 @@ fn seed_path() -> Option<PathBuf> {
     std::env::var_os("KAMAN_OPEN")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
+}
+
+/// `KAMAN_TRANSLATE` starts the first translation along with `KAMAN_OPEN`.
+///
+/// The busy state — the locked bars, the status line, the progress row and the
+/// cancel button — only exists while a worker runs, so capturing it needs a
+/// worker to be running when the screenshot is taken. Same reasoning as
+/// [`seed_path`]: no Qt equivalent, and it keeps the shot reproducible.
+fn seed_translate() -> bool {
+    std::env::var_os("KAMAN_TRANSLATE").is_some()
 }
 
 /// Python's `_apply_direction`: switch the job to the new direction (which
@@ -322,15 +364,43 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::TranslatePage => translate_current_page(app),
         Message::Translated(Ok(translated)) => on_page_translated(app, translated),
-        Message::Translated(Err(err)) => {
-            // `on_single_failed` (L5815): the status bar and the busy lock
-            // first, then `txt_output.setText(message)` — the message has the
-            // last word, so it is written *after* `refresh`, which would
-            // otherwise put the stored translation back on the panel.
-            app.status = Some(strings::s("page_failed"));
-            app.busy = false;
-            app.refresh();
-            app.translation = err.into_message();
+        Message::Translated(Err(err)) => on_page_failed(app, err),
+        Message::WorkerEvent(event) => match event {
+            WorkerEvent::Status(text) => {
+                // `_show_status` (L5708) while a worker runs: the bar stays
+                // (no hide is armed — `_arm_status_hide` stops the timer while
+                // `_status_bar_busy`).
+                app.status = Some(text);
+                Task::none()
+            }
+            WorkerEvent::Partial(text) => {
+                // `on_single_partial` (L5792): `txt_output.append`. The first
+                // chunk lands on the panel Python had already cleared in
+                // `translate_current_page`, so this is a plain append.
+                app.translation.push_str(&text);
+                Task::none()
+            }
+            WorkerEvent::Done(Ok(translated)) => on_page_translated(app, translated),
+            WorkerEvent::Done(Err(err)) if err.is_cancelled() => on_page_cancelled(app),
+            WorkerEvent::Done(Err(err)) => on_page_failed(app, err),
+        },
+        Message::CancelTranslation => {
+            // `on_cancel_batch` (L6058) for the single-worker branch: the
+            // status flips to `cancelling`, the cancel button disables (the
+            // flag is already set, so a second click is inert), and the
+            // worker stops at its next checkpoint.
+            if let Some(cancel) = app.cancel.as_ref() {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            app.status = Some(strings::s("cancelling"));
+            Task::none()
+        }
+        Message::HideStatus(epoch) => {
+            // `_hide_status_if_idle` (L5704): hide only if no newer status has
+            // replaced this one, and only while nothing is running.
+            if epoch == app.status_epoch && !app.busy {
+                app.status = None;
+            }
             Task::none()
         }
         Message::Copy(text) => {
@@ -358,6 +428,11 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SrcLang(lang) => {
+            // `set_busy` (L5671) locks the combos while a translation runs;
+            // iced's `pick_list` has no disabled state, so the lock is here.
+            if app.busy {
+                return Task::none();
+            }
             let src = lang.code().to_string();
             // The double lock from Python's `on_src_changed`: source and
             // target never end up equal, so the target takes over the
@@ -371,6 +446,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::TgtLang(lang) => {
+            // …and the mirror of it, `on_tgt_changed` — locked the same way.
+            if app.busy {
+                return Task::none();
+            }
             let tgt = lang.code().to_string();
             // …and the mirror of it, `on_tgt_changed`.
             if tgt == app.src_lang {
@@ -447,7 +526,25 @@ fn translate_current_page(app: &mut App) -> Task<Message> {
     // somewhere to go (`txt_output.clear()`).
     app.translation = String::new();
 
-    blocking(move || book::page_translation(job), Message::Translated)
+    // The worker's handles: a channel for its reports, a cancel flag and the
+    // shared request counter. `translate_current_page` (L5737) also flipped
+    // the cancel button on and the progress bar indeterminate; the view reads
+    // `busy` for both, and the cancel button is only drawn while `busy`.
+    let (handles, rx) = WorkerHandles::channel();
+    app.cancel = Some(handles.cancel_flag());
+
+    std::thread::spawn(move || {
+        let result = book::page_translation(job, Some(&handles));
+        // Drop the worker's sender *after* the result, so the stream ends once
+        // `Done` has been delivered — `Task::run` finishes when the receiver
+        // sees all senders gone.
+        handles.send(WorkerEvent::Done(result));
+    });
+
+    // `Task::run` maps every event to a message; the stream ends when the
+    // worker drops its sender. This is the iced shape of Python's signal
+    // connections (L5758–5763) without the QThread.
+    Task::run(rx, Message::WorkerEvent)
 }
 
 /// `on_single_result` (L5798): store the translation, its rolling tail and
@@ -460,9 +557,53 @@ fn on_page_translated(app: &mut App, translated: Translated) -> Task<Message> {
         let _ = book.job.save();
     }
     app.busy = false;
+    app.cancel = None;
+    // `_end_status` (L5820): the bar stays with `page_done`, and a 6s hide is
+    // armed (`_arm_status_hide`'s default delay).
     app.status = Some(strings::s("page_done"));
     app.refresh();
-    Task::none()
+    hide_after(app, 6000)
+}
+
+/// `on_single_failed` (L5815): the status bar and the busy lock first, then
+/// `txt_output.setText(message)` — the message has the last word, so it is
+/// written *after* `refresh`, which would otherwise put the stored
+/// translation back on the panel.
+fn on_page_failed(app: &mut App, err: kaman_core::Error) -> Task<Message> {
+    app.busy = false;
+    app.cancel = None;
+    app.status = Some(strings::s("page_failed"));
+    app.refresh();
+    app.translation = err.into_message();
+    hide_after(app, 6000)
+}
+
+/// `on_single_cancelled` (L5809): the partial text stays on the panel (Python
+/// did not refresh it), the busy lock lifts, and the status reads
+/// `cancelled_status`.
+fn on_page_cancelled(app: &mut App) -> Task<Message> {
+    app.busy = false;
+    app.cancel = None;
+    app.status = Some(strings::s("cancelled_status"));
+    // `update_ui_controls` only re-enables; `refresh` would put the stored
+    // translation back over the partials, so it is deliberately not called.
+    hide_after(app, 6000)
+}
+
+/// Arm the status bar's hide timer — `_arm_status_hide` (L5696). The iced
+/// runtime has no timer, so this is a thread that sleeps and then reports the
+/// epoch it was armed for; [`Message::HideStatus`] ignores it once a newer
+/// status has replaced it, which is what makes re-arming free.
+fn hide_after(app: &mut App, delay_ms: u64) -> Task<Message> {
+    app.status_epoch = app.status_epoch.wrapping_add(1);
+    let epoch = app.status_epoch;
+    blocking(
+        move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            epoch
+        },
+        Message::HideStatus,
+    )
 }
 
 fn main() -> iced::Result {
@@ -562,6 +703,7 @@ mod tests {
         assert_eq!(app.page_label, "");
         assert_eq!(app.stats, "");
         assert_eq!(app.translation, "");
+        assert!(!app.translation_enabled(), "no book, nothing to copy");
 
         let book = match Book::open(&path, &app.config, &paths) {
             Opened::Book(book) => *book,
@@ -580,6 +722,12 @@ mod tests {
         // An untranslated page invites the click rather than showing blank.
         assert_eq!(app.translation, crate::strings::s("click_translate"));
         assert!(!app.reviewed);
+        // The panel is full of the placeholder, but the job is empty — Copy and
+        // the review box stay off, exactly as `refresh_current_page` left them.
+        assert!(
+            !app.translation_enabled(),
+            "the click_translate placeholder is not a translation"
+        );
         // The source panel renders the page: a real PDF has pixels, so it is
         // an image — not the "no book" placeholder.
         assert!(
@@ -593,6 +741,10 @@ mod tests {
         }
         app.refresh();
         assert_eq!(app.translation, "\u{62a}\u{631}\u{62c}\u{645}\u{647}");
+        assert!(
+            app.translation_enabled(),
+            "a stored translation enables both"
+        );
 
         // And a review mark survives a refresh, because the checkbox reads the
         // job instead of a stored copy.
@@ -697,6 +849,129 @@ mod tests {
         assert_eq!(app.page_label, one_page_label());
         let _ = update(&mut app, Message::PrevPage);
         assert_eq!(app.page_label, one_page_label());
+    }
+
+    /// A running worker's reports: `status` replaces the status line, `partial`
+    /// appends to the panel, and neither ends the run.
+    ///
+    /// This is the whole single-page feedback loop — `SinglePageWorker` emits
+    /// `status` per chunk (L2285) and `partial` per chunk (L2301), and nothing
+    /// emits its `progress` signal, which is why the progress bar stays
+    /// indeterminate for the whole page.
+    #[test]
+    fn a_streaming_worker_reports_status_and_appends_partials() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config::default());
+        app.paths = Paths::temp();
+        app.busy = true;
+        app.cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
+        let _ = update(
+            &mut app,
+            Message::WorkerEvent(WorkerEvent::Status(strings::s("preparing"))),
+        );
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("preparing").as_str())
+        );
+        // A status line is not an ending: the worker is still running.
+        assert!(app.busy);
+
+        // `on_single_partial` (L5792) is `txt_output.append` — chunks
+        // concatenate, they do not replace one another.
+        for chunk in ["\u{62c}", "\u{644}", "\u{6cc}"] {
+            let _ = update(
+                &mut app,
+                Message::WorkerEvent(WorkerEvent::Partial(chunk.to_string())),
+            );
+        }
+        assert_eq!(app.translation, "\u{62c}\u{644}\u{6cc}");
+        assert!(app.busy);
+    }
+
+    /// `on_cancel_batch` (L6058), single-worker branch: `cancel()` raises the
+    /// worker's flag and the status flips to `cancelling`. The flag is also
+    /// what greys the button out, so a second click is inert.
+    #[test]
+    fn cancel_sets_the_worker_flag_and_the_cancelling_status() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config::default());
+        app.paths = Paths::temp();
+        app.busy = true;
+        app.cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
+        let _ = update(&mut app, Message::CancelTranslation);
+        assert!(
+            app.cancel
+                .as_ref()
+                .expect("the worker is running")
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "cancel() raised the worker's flag"
+        );
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("cancelling").as_str())
+        );
+    }
+
+    /// `on_single_cancelled` (L5809): the lock lifts and the status reads
+    /// `cancelled_status`, but the partials stay on the panel. Python did not
+    /// refresh the page here, so the stored translation is not put back over
+    /// what had streamed.
+    #[test]
+    fn a_cancelled_page_keeps_its_partials() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config::default());
+        app.paths = Paths::temp();
+        app.busy = true;
+        app.cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        app.translation = "\u{62a}\u{631}\u{62c}\u{645}\u{647}".to_string();
+
+        let _ = update(
+            &mut app,
+            Message::WorkerEvent(WorkerEvent::Done(Err(kaman_core::Error::Cancelled))),
+        );
+        assert_eq!(app.translation, "\u{62a}\u{631}\u{62c}\u{645}\u{647}");
+        assert!(!app.busy);
+        assert!(app.cancel.is_none(), "the worker is gone");
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("cancelled_status").as_str())
+        );
+    }
+
+    /// `_hide_status_if_idle` (L5704): the bar hides only once the timer's
+    /// epoch is still the current one *and* nothing is running. The epoch is
+    /// what makes re-arming free — a stale timer cannot hide a newer message.
+    #[test]
+    fn a_stale_hide_timer_cannot_hide_a_newer_status() {
+        kaman_core::config::set_config_base(Some(kaman_core::Paths::temp().base().to_path_buf()));
+        let mut app = App::from_config(Config::default());
+        app.paths = Paths::temp();
+        app.status = Some(strings::s("page_done"));
+        app.status_epoch = 7;
+        app.busy = false;
+
+        // Armed for an older status: ignored.
+        let _ = update(&mut app, Message::HideStatus(6));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("page_done").as_str())
+        );
+
+        // A worker still running: the bar stays even when the epoch matches
+        // (`_status_bar_busy`, L5686).
+        app.busy = true;
+        let _ = update(&mut app, Message::HideStatus(7));
+        assert_eq!(
+            app.status.as_deref(),
+            Some(strings::s("page_done").as_str())
+        );
+
+        // Idle, and the epoch is current: hidden.
+        app.busy = false;
+        let _ = update(&mut app, Message::HideStatus(7));
+        assert!(app.status.is_none());
     }
 
     /// `page_label` for a one-page book, resolved in whatever UI language is

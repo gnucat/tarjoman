@@ -41,6 +41,8 @@
 //!   [`BookContext`] has no field for them, so the line is simply absent.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kaman_core::config::{Config, Paths};
 use kaman_core::context::BookContext;
@@ -381,13 +383,110 @@ pub struct PageJob {
     pub source_path: String,
 }
 
+/// What the translation worker reports while it runs — the `QThread` signals
+/// of `SinglePageWorker` (L2243), minus the ones a single page never fires.
+///
+/// A single-page translation has **no progress signal**: Python's
+/// `SinglePageWorker.run` emits `status` per chunk and `partial` per chunk,
+/// but never `progress` (only `BatchWorker` does), so the progress bar stays
+/// indeterminate for the whole page. `Done` is the last event; the worker
+/// drops its sender after sending it, which is what ends the stream.
+#[derive(Debug, Clone)]
+pub enum WorkerEvent {
+    /// `lbl_status` text — `wk_page`/`wk_chunk` plus the request-count suffix.
+    Status(String),
+    /// `txt_output.append` — a whole chunk as it lands. The app appends each
+    /// one; the finished page replaces the panel wholesale afterwards.
+    Partial(String),
+    /// The page finished. `Error::Cancelled` is the `cancelled` signal; the
+    /// app draws it as `cancelled_status` rather than as a failure.
+    Done(Result<Translated, kaman_core::Error>),
+}
+
+/// The worker's channel halves, spelled out once because the full path is
+/// long and used in three signatures below.
+type WorkerSender = iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>;
+type WorkerReceiver = iced::futures::channel::mpsc::UnboundedReceiver<WorkerEvent>;
+
+/// `S("wk_requests", n=num(n))` as a suffix, empty while the count is 0 —
+/// Python's `req_suffix` (L2281). A free function rather than a method so
+/// `on_requests` (an owned `Box<dyn FnMut>`, which cannot borrow `self`) builds
+/// the same string as `on_progress`.
+fn req_suffix(count: usize) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(
+            " — {}",
+            crate::strings::s_fmt("wk_requests", &[("n", &crate::strings::num(count))])
+        )
+    }
+}
+
+/// The worker's handles back to the shell — the channel, the cancel flag and
+/// the request counter, all shared with the thread.
+///
+/// Python held these as attributes of the `QThread` (`self.partial`,
+/// `self._cancel`, `req_count`); grouping them means the worker closure is one
+/// value rather than three captures.
+pub struct WorkerHandles {
+    tx: WorkerSender,
+    /// `self._cancel` — set by `Message::CancelTranslation`, read by
+    /// `should_continue` before every request and between chunks.
+    cancel: Arc<AtomicBool>,
+    /// `req_count` — shared by `on_progress` and `on_requests`, which both
+    /// build the same `wk_requests` suffix. A `Mutex` rather than an atomic
+    /// because the suffix is *read* while building it.
+    requests: Arc<Mutex<usize>>,
+}
+
+impl WorkerHandles {
+    /// A handle set wired to a fresh channel. The receiver half is what the
+    /// caller turns into the `Task` that feeds `Message::WorkerEvent`; the
+    /// worker gets this half.
+    pub fn channel() -> (WorkerHandles, WorkerReceiver) {
+        let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        (
+            WorkerHandles {
+                tx,
+                cancel: Arc::new(AtomicBool::new(false)),
+                requests: Arc::new(Mutex::new(0)),
+            },
+            rx,
+        )
+    }
+
+    /// The shared cancel flag, so the shell can set it from
+    /// `Message::CancelTranslation` without holding the handles.
+    /// `worker.cancel()` (L2264) is this store.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
+    /// Hand one event to the shell. A dropped receiver (the window closed
+    /// mid-translation) is not an error worth reporting.
+    pub fn send(&self, event: WorkerEvent) {
+        let _ = self.tx.unbounded_send(event);
+    }
+}
+
 /// Translate one page on a worker thread — `SinglePageWorker.run` (L2274).
 ///
 /// The document is re-opened here rather than borrowed, because
 /// `mupdf::Document` is not `Send`; that is the second handle Python held as
 /// `view_doc`. `_call_with_location_retry` is absent: it lives with the
 /// connection probes (slice 6).
-pub fn page_translation(job: PageJob) -> Result<Translated, kaman_core::Error> {
+///
+/// `handles` carries the worker's reports back to the shell: the chunk status
+/// lines (`on_progress`/`on_requests`), the streaming chunks (`on_partial`)
+/// and the cancel flag (`should_continue`). Without them the page still
+/// translates — it just reports nothing until it is done.
+pub fn page_translation(
+    job: PageJob,
+    handles: Option<&WorkerHandles>,
+) -> Result<Translated, kaman_core::Error> {
+    // (The `handles` argument is `Option` so the tests can translate a page
+    // without wiring a channel — see `crate::blocking`'s doc comment.)
     // The worker's own handle: `doc` is only ever borrowed from here to load
     // the page, and the page owns its resources once loaded.
     let doc = PdfDoc::open(&job.path)?;
@@ -401,8 +500,77 @@ pub fn page_translation(job: PageJob) -> Result<Translated, kaman_core::Error> {
         context_tail: &job.context_tail,
         source_path: Some(job.source_path.as_str()),
     };
-    // No hooks: progress and partial streaming belong to slice 3.
-    let hooks = kaman_core::translate::PageHooks::default();
+
+    // The hooks are built only when there is somewhere to report to. Each one
+    // is a closure over the handles' shared state, exactly as Python's
+    // `on_prog`/`on_requests` closed over `req_count` and `self`.
+    //
+    // The closures are declared at function scope (not inside an `if let`)
+    // because `PageHooks` borrows them with `&'a mut dyn FnMut`, and `hooks`
+    // outlives any block that would own them. The shared state is `Option`
+    // too: with no handles the closures still exist — over a throwaway
+    // channel — and simply send into the void, so there is one code path.
+    let (tx, _rx) = iced::futures::channel::mpsc::unbounded();
+    let cancel = handles.map(|h| h.cancel.clone());
+    let requests = handles.map(|h| h.requests.clone());
+
+    // Each closure gets its own sender clone: they are separate `move` captures
+    // and the channel is `Clone`, exactly as Python's signals were independent.
+    let tx_progress = tx.clone();
+    let tx_partial = tx.clone();
+    let tx_requests = tx.clone();
+    let requests_progress = requests.clone();
+
+    let mut on_progress = move |done: usize, total: usize| {
+        let base = if total > 1 {
+            crate::strings::s_fmt(
+                "wk_chunk",
+                &[
+                    ("i", &crate::strings::num(done)),
+                    ("n", &crate::strings::num(total)),
+                ],
+            )
+        } else {
+            crate::strings::s("wk_page")
+        };
+        let count = requests_progress
+            .as_ref()
+            .map(|r| *r.lock().unwrap_or_else(|e| e.into_inner()))
+            .unwrap_or(0);
+        let _ = tx_progress.unbounded_send(WorkerEvent::Status(base + &req_suffix(count)));
+    };
+
+    let mut on_partial = move |text: &str| {
+        let _ = tx_partial.unbounded_send(WorkerEvent::Partial(text.to_string()));
+    };
+
+    let mut should_continue = move || {
+        cancel
+            .as_ref()
+            .map(|c| !c.load(Ordering::Relaxed))
+            .unwrap_or(true)
+    };
+
+    // Owned, unlike the three above (`PageHooks::on_requests`): it is called
+    // from inside `generate`, through the `Arc` the page's state lives behind.
+    // `on_requests` (L2291) records the count and reports `wk_page` with the
+    // request suffix.
+    let on_requests = move |count: usize| {
+        if let Some(requests) = &requests {
+            *requests.lock().unwrap_or_else(|e| e.into_inner()) = count;
+        }
+        let _ = tx_requests.unbounded_send(WorkerEvent::Status(
+            crate::strings::s("wk_page") + &req_suffix(count),
+        ));
+    };
+
+    let mut hooks = kaman_core::translate::PageHooks::default();
+    if handles.is_some() {
+        hooks.on_progress = Some(&mut on_progress);
+        hooks.on_partial = Some(&mut on_partial);
+        hooks.should_continue = Some(&mut should_continue);
+        hooks.on_requests = Some(Box::new(on_requests));
+    }
 
     translate_page(&mut page, &mut engine, &job.config, request, hooks)
 }

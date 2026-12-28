@@ -9,8 +9,8 @@
 //! Qt frame reads the direction the application set.
 //!
 //! Disabled buttons are buttons without `on_press`, exactly where Python calls
-//! `setEnabled(False)`; the status and progress bars appear with the workers
-//! in slice 3 and are absent here.
+//! `setEnabled(False)`; the status and progress bars are drawn only while a
+//! worker runs, the way their frames are hidden the rest of the time.
 
 use crate::book::PageBody;
 use crate::strings::{s, s_fmt};
@@ -21,7 +21,8 @@ use iced::widget::image::{Handle, Image};
 use iced::widget::space;
 use iced::widget::tooltip::Position as TooltipPosition;
 use iced::widget::{
-    button, checkbox, column, container, pick_list, row, rule, scrollable, text, tooltip,
+    button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable, text,
+    tooltip,
 };
 use iced::{Element, Font, Length, Padding, Theme};
 
@@ -53,17 +54,25 @@ const BAR_PADDING: Padding = Padding {
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    column![
-        header(app),
-        nav(app),
-        lang_bar(app),
-        review_bar(app),
-        workspace(app),
-    ]
-    .spacing(10)
-    .padding(MARGINS)
-    .height(Length::Fill)
-    .into()
+    // The status and progress bars are drawn only while a worker runs:
+    // Python hides both frames (`status_frame.setVisible(False)`,
+    // `_set_progress_visible(False)`) instead of leaving empty ones in the
+    // layout, and `column` would otherwise keep their slot and spacing.
+    let mut rows: Vec<Element<'_, Message>> =
+        vec![header(app), nav(app), lang_bar(app), review_bar(app)];
+    if let Some(bar) = status_bar(app) {
+        rows.push(bar);
+    }
+    if let Some(row) = progress_row(app) {
+        rows.push(row);
+    }
+    rows.push(workspace(app));
+
+    iced::widget::Column::with_children(rows)
+        .spacing(10)
+        .padding(MARGINS)
+        .height(Length::Fill)
+        .into()
 }
 
 /// The hairline under a tool bar: `#37362c` on dark, `#c4b998` on light.
@@ -83,6 +92,24 @@ fn hint_color(theme: &Theme) -> iced::Color {
     }
 }
 
+/// `lbl_status` and `lbl_percent` — `#1e40af` on light, `#5b8def` on dark
+/// (L4985/L4999). The progress bar's chunk is the same colour (L229/L277), so
+/// the status line and the bar read as one band.
+fn accent_color(theme: &Theme) -> iced::Color {
+    match theme {
+        Theme::Dark => iced::Color::from_rgb(0.357, 0.553, 0.937),
+        _ => iced::Color::from_rgb(0.118, 0.251, 0.686),
+    }
+}
+
+/// `QProgressBar`'s track — `#2b2b22` on dark, `#e2e8f0` on light.
+fn track_color(theme: &Theme) -> iced::Color {
+    match theme {
+        Theme::Dark => iced::Color::from_rgb(0.169, 0.169, 0.133),
+        _ => iced::Color::from_rgb(0.886, 0.910, 0.941),
+    }
+}
+
 /// Python's `font-weight: bold` on `lbl_page_title` and `lbl_output_title`
 /// (`init_ui`). The bundled family is kept so the bold face is the bundled
 /// one, not a system fallback.
@@ -93,19 +120,24 @@ fn title_font() -> Font {
     }
 }
 
+/// Qt RTL lays a horizontal box out right-to-left, so the first child of a
+/// row lands on the right. iced has no layout direction, so the mirroring is
+/// done by hand: reversing the child order is the same layout, mirrored.
+fn mirror_row<'a>(app: &App, children: Vec<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
+    if app.rtl() {
+        children.into_iter().rev().collect()
+    } else {
+        children
+    }
+}
+
 /// One of Python's `objectName("bar")` frames. The stylesheet makes a frame
 /// transparent (`QFrame { background: transparent; }`) and gives a bar a
 /// hairline underneath it, so the tool rows read as bands divided by a
 /// hairline — not as floating cards. The hairline sits below the bar's own
 /// padding, matching `QFrame#bar { border-bottom: …; padding: 2px 2px 10px; }`.
 fn hbar<'a>(app: &App, children: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    // Qt RTL lays a horizontal box out right-to-left; reversing the child
-    // order is the same mirroring, done by hand.
-    let ordered: Vec<Element<'a, Message>> = if app.rtl() {
-        children.into_iter().rev().collect()
-    } else {
-        children
-    };
+    let ordered = mirror_row(app, children);
     let mut bar = row![];
     for child in ordered {
         bar = bar.push(child);
@@ -213,7 +245,7 @@ fn nav(app: &App) -> Element<'_, Message> {
                 actionable(
                     button(text(s("copy"))),
                     Message::Copy(app.translation.clone()),
-                    copy_live,
+                    !copy_live,
                 ),
                 text(s("copy_tip")),
                 TooltipPosition::Top,
@@ -232,6 +264,25 @@ fn nav(app: &App) -> Element<'_, Message> {
     )
 }
 
+/// `set_busy` (L5671) disables `combo_src`/`combo_tgt` while a translation
+/// runs. iced 0.14's `pick_list` has no disabled state — `on_select` is
+/// required at construction and `Status` has no `Disabled` variant — so the
+/// lock is drawn by muting the widget's colours and enforced in `update`,
+/// which drops a selection while `busy`.
+fn combo_style(locked: bool) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |theme: &Theme, status| {
+        let mut style = pick_list::default(theme, status);
+        if locked {
+            let muted = hint_color(theme);
+            style.text_color = muted;
+            style.placeholder_color = muted;
+            style.handle_color = muted;
+            style.border.color = hairline(theme);
+        }
+        style
+    }
+}
+
 fn lang_bar(app: &App) -> Element<'_, Message> {
     // The options are the languages themselves; `LangCode` draws each as its
     // localized name, and a selection comes back carrying the code.
@@ -242,25 +293,29 @@ fn lang_bar(app: &App) -> Element<'_, Message> {
     let hint = text(s("lang_hint"))
         .size(12)
         .color(hint_color(&app.iced_theme()));
+    let locked = app.busy;
+    let src_picker = pick_list(
+        options.clone(),
+        Some(LangCode(app.src_lang.clone())),
+        Message::SrcLang,
+    )
+    .style(combo_style(locked));
+    let tgt_picker = pick_list(
+        options,
+        Some(LangCode(app.tgt_lang.clone())),
+        Message::TgtLang,
+    )
+    .style(combo_style(locked));
+
     hbar(
         app,
         vec![
             text(s("src_lang")).into(),
-            pick_list(
-                options.clone(),
-                Some(LangCode(app.src_lang.clone())),
-                Message::SrcLang,
-            )
-            .into(),
+            src_picker.into(),
             // `lang_layout.addSpacing(20)` between the two language groups.
             space::horizontal().width(20).into(),
             text(s("tgt_lang")).into(),
-            pick_list(
-                options,
-                Some(LangCode(app.tgt_lang.clone())),
-                Message::TgtLang,
-            )
-            .into(),
+            tgt_picker.into(),
             space::horizontal().width(20).into(),
             hint.into(),
             space::horizontal().into(),
@@ -288,7 +343,7 @@ fn review_bar(app: &App) -> Element<'_, Message> {
     // `chk_reviewed` is enabled only once the page has a translation
     // (`refresh_current_page`, L5602); a checkbox with no toggle callback is
     // how iced draws `setEnabled(False)`.
-    let review_live = app.book.is_some() && !app.busy && app.translation_enabled();
+    let review_live = !app.busy && app.translation_enabled();
     let reviewed = tooltip(
         if review_live {
             checkbox(app.reviewed)
@@ -312,6 +367,93 @@ fn review_bar(app: &App) -> Element<'_, Message> {
             text(app.stats.clone()).into(),
         ],
     )
+}
+
+/// Python's `status_frame` (L4796): a `QFrame#bar` holding the bold
+/// `lbl_status`, with `btn_pause` and `btn_cancel_batch` to its left. Pause
+/// and the batch controls are slice 4; the cancel button is the one that
+/// exists here, and it is shown only while a worker runs —
+/// `translate_current_page` (L5740) shows it, `_end_status` (L5823) hides it
+/// again.
+///
+/// `None` means the frame is hidden, which is what `_hide_status_if_idle`
+/// (L5704) leaves it as once the hide delay expires: `app.status == None`.
+fn status_bar(app: &App) -> Option<Element<'_, Message>> {
+    let status = app.status.clone()?;
+    // `on_cancel_batch` (L6058) greys the button out once the flag is set, so
+    // a second click is inert. The flag *is* that state (`single_worker.cancel`
+    // sets it), so read it rather than comparing the status label.
+    let cancel_pending = app
+        .cancel
+        .as_ref()
+        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false);
+    Some(hbar(
+        app,
+        vec![
+            actionable(
+                button(text(s("cancel_btn"))),
+                Message::CancelTranslation,
+                !app.busy || cancel_pending,
+            )
+            .into(),
+            text(status)
+                .font(title_font())
+                .color(accent_color(&app.iced_theme()))
+                .into(),
+        ],
+    ))
+}
+
+/// Python's `progress_row` (L4896): `lbl_percent` at the row's start, then the
+/// `QProgressBar` filling the rest. Both are hidden until a worker starts
+/// (`_set_progress_visible`, L5785), so this is `None` the rest of the time.
+///
+/// The bar is drawn full. iced 0.14's `ProgressBar` is determinate-only — no
+/// indeterminate mode — and `SinglePageWorker` never emits a fraction: its
+/// `progress` signal is connected (L5759) but nothing emits it, so Python
+/// spins an indeterminate bar for the whole page and labels it `…`.
+fn progress_row(app: &App) -> Option<Element<'_, Message>> {
+    if !app.busy {
+        return None;
+    }
+    let accent = accent_color(&app.iced_theme());
+    // The percentage label carries the ellipsis, not a number: Python hardcodes
+    // it (L5744) because it is punctuation, not prose, and no `S(...)` key
+    // exists for it.
+    let children = mirror_row(
+        app,
+        vec![
+            text("…").font(title_font()).color(accent).into(),
+            // `progress_row.setSpacing(8)`.
+            space::horizontal().width(8).into(),
+            progress_bar::ProgressBar::new(0.0..=1.0, 1.0)
+                .girth(6.0)
+                .style(progress_style)
+                .into(),
+        ],
+    );
+    Some(
+        iced::widget::Row::with_children(children)
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+/// `QProgressBar { border: none; background-color: …; height: 6px;
+/// border-radius: 3px; }` with `QProgressBar::chunk { background-color: … }`
+/// (the sheet at L228/L276). The 6px height is the widget's `girth`, not a
+/// style field.
+fn progress_style(theme: &Theme) -> progress_bar::Style {
+    progress_bar::Style {
+        background: iced::Background::from(track_color(theme)),
+        bar: iced::Background::from(accent_color(theme)),
+        border: iced::Border {
+            radius: 3.0.into(),
+            width: 0.0,
+            color: iced::Color::TRANSPARENT,
+        },
+    }
 }
 
 /// A paragraph filling its panel, standing in for Qt's `QLabel(AlignCenter)`
