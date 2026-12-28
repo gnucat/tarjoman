@@ -16,13 +16,15 @@ and the prose in every doc. Six groups of names are deliberate hold-outs
 file name, `CHANGELOG.md`'s history, and the repo root directory) — listed in
 §9.5. Two data-compatibility costs of the rename are recorded in D4 and §9.3.
 
-Status: **Phase 1 in progress** — `tarjoman-core` is ~95% ported (20 top-level
-modules + the `engines` and `extract` slices, 28 files, 27,692 LOC, 404 tests
-green). The **iced spike is done and passed**: `tarjoman-app` renders Persian with
-full Arabic contextual shaping and bidi (6.0 MB stripped release binary), so D1
-is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 are
-**resolved**; the open questions in §8 are answered. What remains is listed in
-§5.
+Status: **M1–M4 done, M5 remaining.** `tarjoman-core` is ~95% ported (20
+top-level modules + the `engines` and `extract` slices, 28 files, 27,692 LOC,
+405 tests green). `tarjoman-app` is the full iced shell — all eight M3 slices,
+60 tests. **`tarjoman-cli` is done** — the headless whole-book runner, the
+Phase-1 gate, 16 tests. The **iced spike is done and passed**: `tarjoman-app`
+renders Persian with full Arabic contextual shaping and bidi (6.0 MB stripped
+release binary), so D1 is a verified choice and not just an elimination (§4,
+§5). Decisions D1–D7 are **resolved**; the open questions in §8 are answered.
+What remains is M5 (§5): packaging, CI, docs and parity.
 
 ---
 
@@ -305,9 +307,12 @@ stays until parity (§5, M5).
 | 6 | `translate_page` — the page pipeline | ✅ **M2 done** |
 | — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (405 `#[test]` run on Linux, 408 declared; integration scripts pending) |
 
+**M4 (the CLI) closes the Phase-1 gate** — the whole-book run with no GUI exists
+and is tested — so the only Phase-1 work left is the integration-script port.
+
 The core is functionally complete: every module of `tarjoman_core.py` has a Rust
 equivalent and the whole suite is green. What is left inside Phase 1 is the
-test-script port, and outside it M3–M5.
+test-script port, and outside it M5 (M3 and M4 are done).
 
 ### Remaining milestones
 
@@ -871,8 +876,112 @@ panic actually carries) and three in `main.rs` (the unwinding slot is caught,
 the panicking worker still reports its failure, and the late report is quiet).
 Core is unchanged at **405**.
 
-**M4 — `tarjoman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
-gate: whole-book translation with no GUI.
+**M4 — `tarjoman-cli`. ✅ Done.** The headless batch runner for tests/CI, and
+the Phase-1 gate: whole-book translation with no GUI, no windowing and no iced.
+New crate `crates/tarjoman-cli` — a **binary**, `[[bin]] name = "tarjoman-cli"`,
+depending only on `tarjoman-core` + `serde_json` (dev: `tempfile`). No `clap`, no
+`iced`: the option list is a `while let` loop, and the translation loop is a
+`for` over `store.missing_pages`.
+
+| File | LOC | Role |
+|---|---|---|
+| `src/main.rs` | 723 | `main` → `run`, `open_book`, the page loop, `translate_one`, `location_retry`, `write_exports`, `list_directions`, 16 tests |
+| `src/args.rs` | 376 | the hand-rolled parser, `Args` / `Usage`, and 6 tests |
+| `src/report.rs` | 67 | the plain-stdout progress report |
+
+**Why the loop is reimplemented rather than imported.** `tarjoman-app`'s twin
+lives in `crates/tarjoman-app/src/batch.rs`, and that crate is a **binary**
+(`[[bin]]` only, no lib target), so nothing in it is importable. Its loop also
+reports through an iced channel into a `BatchState` the shell draws. Adding a
+lib target to the GUI crate would drag iced into the CLI's build for two
+functions — so the loop is written against the same core primitives
+(`PdfDoc`, `JobStore`, `make_engine`, `translate_page`) and the two share the
+*rules*, not the code. Those rules, all mirrored from `BatchWorker.run`
+(L2460) and `_one_page` (L2389):
+
+- **One page at a time, in order** (3.6.18, the owner's rule). The next page
+  starts only once the current one is translated, **saved** and reported, so
+  the rolling context comes from the page before it — never from the start.
+- **Saved before reported.** `store.set` / `set_context_tail` / `save` all run
+  before the page is announced, so a run that dies on the next page leaves the
+  finished page on disk and a re-run resumes from there.
+- **One engine for the whole run** (3.6.18): the fallback model, the retry
+  budget and the connection are per-run, and rebuilding per page would throw
+  the keep-alive away.
+- **The location retry** (L2429): a `gemini_location` failure rebuilds the
+  engine once and retries the page. Note the closure is `FnMut`, not `Fn` —
+  `translate_one`'s page closure mutates `pdf_page`, so the action parameter
+  has to be `impl FnMut`.
+- **The QC pass runs only in fast mode** (L2449): maximum mode already reviewed
+  inside `translate_page`, and a third request would cost more than it saves.
+
+What it deliberately does *not* do: pause/resume (three control flags with no
+user here), a cost estimate, a progress bar, a dialog. Structure analysis runs
+only on `--structure` or `config.structure_auto`, and a **stored** analysis is
+used as-is rather than re-analysed — re-analysing would spend a request on a
+book the GUI already did.
+
+**The exit-code contract.** `0` finished (including "nothing to do"), `1`
+a failure, `2` a quota stop. The three are distinct so a CI job can tell "ran
+out of quota, rerun later" from "broke"; the quota branch is
+`report.quota` + `ExitCode::from(2)`, and every other `Err` from `run` becomes
+`eprintln!` + `FAILURE` in `main`.
+
+**Output is plain and language-neutral.** Page numbers and counts on stdout,
+never localized prose: the core's i18n table carries engine and error messages
+(the `wk_*` status strings live in the GUI's generated `strings.rs`), and a tool
+run from CI should not depend on the UI language for its own reports. Errors
+keep their localized message, because that is the message the user would have
+seen in the GUI. `Report::new` stores the book's name and page count and prints
+nothing; `header`/`start`/`chunk`/`page`/`quota`/`done` each print one line.
+
+**The CLI's own `structure_to_value`.** `book::structure_to_value` in the GUI is
+`pub(crate)`, and `analyze_structure` returns a `LocalStructure` whose
+`to_shape()` gives a `StructureShape` — not the job file's `Value`. Rather than
+widen the GUI's visibility for one caller, the CLI has a ~10-line `json!` copy
+of it. That is a real duplication, recorded in §9.3; it buys the CLI an
+independent build and a job file whose keys match the GUI's either way.
+
+**`file_no_pages` moved into core i18n.** The key existed only in the app's
+generated `strings.rs`; `open_book` needs it to report a zero-page document.
+It is now a real core message in fa/en/ar — appended to the end of `FA` and
+`MESSAGE_KEYS` (the contract is `MESSAGE_KEYS == FA keys *in order*`), inserted
+alphabetically in `AR`, and added to `REQUIRED_KEYS`.
+
+**The parser's rules** (all in `args.rs`, all tested): every option also accepts
+`--option=value`; **an empty value is not an override** (`--model ""` is a
+forgotten value, so `apply_overrides` skips it and the stored config wins);
+`--quality` and `--direction` are **validated at parse time**, not at use — a
+typo'd mode that silently became `max` would cost a whole book; `--` ends the
+options so a book named `-weird.pdf` is reachable; and `--list-directions` is
+the one invocation that runs **without** a book, so a script can discover the 12
+keys without inventing a file. `apply_overrides` touches only what it names, and
+the CLI never writes the config file back — it is run-local only.
+
+**`Args::parse` takes `IntoIterator<Item = String>`, not an `Iterator`.** This is
+a deliberate shape: `main` passes `std::env::args().skip(1)` (a `Skip`), the
+tests pass a `vec!` or `[&str].map(str::to_string)` (an `array::IntoIter`).
+Had the signature been `Iterator`, every test would have needed a
+`.collect::<Vec<String>>()` to match, and `main`'s call would have been the
+only honest one. It also needed `#[derive(Debug)]` on `Args` and `Usage`,
+because `.expect("parse")` on a `Result<Args, Usage>` requires `Usage: Debug`.
+
+**Fixture tests, not argument tests.** The first 14 tests all parse arguments and
+resolve ranges — no PDF is ever opened, so `open_book`'s page count and name
+fallback, and the `--structure` local-analysis path, were unreachable. Two
+tests close that with a hand-written 2-page PDF: `open_book` counts the pages
+and takes the file name, and `--structure` produces a non-empty prompt block
+that contains `BOOK STRUCTURE CONTEXT` and is cached into the job file for the
+next run. The bytes mirror `tarjoman-app`'s `book::sample_book` (which mirrors
+`scripts/mkpdf.py::build`) — **the xref is what makes MuPDF read the content
+streams**; without it the catalog and page tree still parse, so `page_count()`
+is right but every page renders blank and extracts empty text. Copied rather
+than added as a dependency, and it is what finally puts `tempfile` to work in
+this crate (its dev-dep had been warning `unused_dependency`).
+
+The suite is **16 CLI tests**: 6 in `args.rs`, 8 in `main.rs` over the parser
+helpers, and the 2 fixture ones. Core is **405**, the app **60** — all green,
+`cargo clippy -p tarjoman-cli --all-targets` clean.
 
 **M5 — Packaging, CI, docs, parity.**
 - Adapt `tarjoman.iss` (Inno Setup) to the `tarjoman` name and
@@ -898,14 +1007,23 @@ gate: whole-book translation with no GUI.
 - **Core:** headless unit tests, 405 today (408 declared — three are
   `cfg(windows)` and have never compiled here). Tests live in-crate
   (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
-  check itself against Python continuously. The app's own suite is 60.
+  check itself against Python continuously. The app's own suite is 60; the CLI's
+  is 16.
 - **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
   side builds `PageDict` fixtures by hand instead, so layout rules are exercised
-  without a real PDF. Real fixture books are still worth committing for M5.
+  without a real PDF. *Real* fixture books exist too since M4: `book::
+  sample_book` in the app and the CLI's own copy both **hand-write the PDF
+  bytes** (mirroring `scripts/mkpdf.py::build`), with no mupdf write dependency.
+  A committed binary fixture is still worth doing for M5.
 - **GUI (M3):** framework-dependent and the weakest area — Qt offscreen +
   `pump_until` has no direct iced equivalent. Mitigation: keep the core fully
   headless-testable, and give the GUI smoke tests plus a manual QA checklist.
   This trade-off is inherent to the rebuild, not a gap to close later.
+- **CLI (M4):** the strongest area of the three, and the one that proves the
+  core end to end. Argument parsing, the range rules, the overrides and the
+  page loop are all pure and unit-tested; the two fixture tests drive the real
+  MuPDF edge that no unit test can reach. It is also the CI entry point —
+  `tarjoman-cli BOOK.pdf` with a pinned `--config-dir` is the whole job.
 - **Runner upgrade:** standalone `check()` scripts → `cargo test` + CI.
 
 ---
@@ -1251,6 +1369,39 @@ hidden:
   `TARJOMAN_TEST_MODE`) is renamed with no fallback — they are development
   conveniences, not user data.
 
+Gaps opened by M4 (the CLI), recorded rather than hidden:
+
+- **`structure_to_value` is duplicated, on purpose.** `book::structure_to_value`
+  in `tarjoman-app` is `pub(crate)`, and `tarjoman-cli` cannot import it from a
+  binary-only crate — so the CLI carries its own ~10-line `json!` copy. The two
+  must agree, and nothing in the type system says so. The alternative was a lib
+  target on the GUI crate (dragging iced into the CLI's build) or promoting the
+  helper into `tarjoman-core`; both were more machinery than the duplication
+  costs. If the shape ever grows a key, both copies have to change — the CLI's
+  test asserts the *prompt block* is non-empty and contains
+  `BOOK STRUCTURE CONTEXT`, not that it carries every key, so a drifted key
+  would not fail a test.
+- **The CLI's QC path and the GUI's are not the same call.** `translate_one`
+  runs `qc::review_translation` directly with a `&mut dyn FnMut` closure over
+  the engine; `translate_page`'s internal QC pass runs inside `PagePipeline`.
+  Both are guarded by `is_fast`, so the net effect matches, but a change to one
+  does not change the other.
+- **No pause/resume, no cost estimate, no progress bar.** The GUI's three
+  control flags have no user in a terminal, so the run either completes, stops
+  on quota, or is killed by Ctrl-C. A `PageHooks::on_partial` (the streaming
+  character count) is dropped for the same reason — a terminal has no progress
+  row to feed it.
+- **`--config-dir` is run-local, and the CLI never writes the config back.**
+  Every override lives in the parsed `Args` and is applied to an in-memory
+  `Config`; nothing is saved. So a `--model` typo costs one run, not the next
+  twenty — but it also means `--direction` does not *stick*, unlike the GUI's
+  combo, which writes `config.json` on every change (§9.3, slice 2).
+- **The CLI reuses the GUI's job file, keyed the same way.** `JobStore::open`
+  is keyed on the document's absolute path in both, so a run here and a run
+  there share one file and one structure analysis. That is the intended
+  behaviour and it is the reason the CLI's `--structure` checks
+  `store.structure()` *first*.
+
 ### 9.4 Porting-process lessons
 
 Worth keeping, because they recurred:
@@ -1582,6 +1733,40 @@ Worth keeping, because they recurred:
     `use` paths, env vars, doc comments — was mechanical. The rule: after a
     sweep, grep for the old name and read every hit that is *not* a comment,
     because those are the ones that change behaviour.
+40. **`cargo check` / `clippy --all-targets` do not link the test harness.** The
+    M4 bin compiled clean while its test target still carried five errors, and
+    the first full `cargo test` was the first time they surfaced. The cheap
+    pre-flight is `cargo test -p X --no-run` — it builds and links the test
+    binary without running a single test — and on this box it is the only way to
+    see E0277s that live behind `#[cfg(test)]`. It also caught the hang: when a
+    suite appears to stall, `-- --test-threads=1` (**the flag goes *after* the
+    `--`**) serialises it, which turns a deadlocked parallel run into a readable
+    failure.
+41. **A generic over `Iterator` pushes the collection into every caller.**
+    `Args::parse<I: Iterator<Item = String>>` is the honest signature for
+    `std::env::args().skip(1)`, but it forced every test helper to
+    `.collect::<Vec<String>>()` first — three call sites, three conversions, for
+    no benefit. `IntoIterator<Item = String>` accepts the `Skip` *and* the
+    `vec!`/`[&str].map(str::to_string)` the tests already had, so the conversion
+    disappears. Generalise on the *consumption* (`into_iter`), not on the shape
+    of the thing being consumed.
+42. **`Vec<T>` is not an `Iterator`, and `.iter()` on it yields `&T`.** The
+    E0277 that cost the most time in M4 was `Args::parse(values.iter().map(...))`
+    where the map produced `String` and the argument wanted an `Iterator` — a
+    `Vec<String>` is `IntoIterator`, not `Iterator`. Related: `vec![a, b, c]`
+    infers one type for *all* elements, so `vec!["b.pdf".to_string(), "--start",
+    "x"]` is `Vec<&str>` and not what was meant; write every element the same
+    way. And an inherent method on a local binding shadows a same-named function
+    in scope, so `let args = args(&[…])` followed by `args(&[…])` is E0618 —
+    name the binding differently.
+43. **`edit_file` reports success even when it applied nothing.** A nine-edit
+    call on `main.rs` returned *"Edited … successfully"* and had changed zero
+    lines; a smaller five-edit call in the same block applied fine, twice. The
+    success text carries no information about the edits, so **the rule is to
+    re-read or re-grep every edited region every time**, and to keep a single
+    call to four or five edits. Two of the nine lost edits were the ones that
+    mattered (`Some(&value)`, `impl FnMut`), and both were caught only because
+    the compile errors were read rather than assumed away.
 
 ### 9.5 The Python tree is rebranded too
 

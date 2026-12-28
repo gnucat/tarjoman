@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
-# tarjoman-cli is added here as it becomes real, so that
-# `cargo build` stays fast while the core is being ported.
-members = ["crates/tarjoman-core", "crates/tarjoman-app"]
+members = ["crates/tarjoman-core", "crates/tarjoman-app", "crates/tarjoman-cli"]
 
 # `tarjoman-core` is a workspace dependency for those crates before they exist;
 # cargo's `unused_workspace_dependencies` lint has nothing to see yet.

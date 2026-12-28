@@ -75,6 +75,7 @@ static FA: Table = &[
     ("model_chat_not_identified", "فهرست سرور قابلیت گفت‌وگوی هیچ مدلی را مشخص نمی‌کند. شناسهٔ مدل مناسب گفت‌وگو را در تنظیمات → مدل وارد کنید؛ انتخاب خودکار انجام نشد."),
     ("key_decrypt_failed", "بازگردانی کلید API رمزنگاری‌شده شکست خورد؛ احتمالاً کلید روی حساب کاربری دیگری ذخیره شده است. کلید را دوباره وارد کنید."),
     ("legacy_job_archived", "{n} ترجمهٔ ذخیره‌شده از نسخهٔ قدیمی زبان مقصد مشخصی نداشت؛ برای جلوگیری از نمایش ترجمه با زبان اشتباه، نگه‌داری شد اما برای این زبان دوباره ترجمه می‌شود."),
+    ("file_no_pages", "این فایل صفحه‌ای ندارد و باز نشد؛ ممکن است فایل خراب یا خالی باشد."),
 ];
 /// English — same key order as `FA`.
 static EN: Table = &[
@@ -128,6 +129,7 @@ static EN: Table = &[
     ("model_chat_not_identified", "No model in the server catalog has explicit chat capability metadata. Enter a chat-capable model ID in Settings -> Model; no model was selected automatically."),
     ("key_decrypt_failed", "Failed to decrypt the saved API key; it was probably stored under a different user account. Enter the key again."),
     ("legacy_job_archived", "{n} saved page translations from an older version had no target-language metadata. They were preserved, but this language will be translated again to prevent mixing languages."),
+    ("file_no_pages", "This file has no pages and was not opened; it may be corrupt or empty."),
 ];
 /// Arabic — ordered almost alphabetically in the Python source (`model_busy`,
 /// `engine_error` and `model_chat_not_identified` sit out of place); kept as is.
@@ -164,6 +166,7 @@ static AR: Table = &[
     ("engine_error", "تعذر الوصول إلى محرك الترجمة؛ تحقق من الاتصال والإعدادات ثم حاول مرة أخرى بعد قليل."),
     ("key_decrypt_failed", "فشل فك تشفير مفتاح الواجهة المحفوظ؛ ربما حُفظ تحت حساب مستخدم مختلف. أدخل المفتاح مرة أخرى."),
     ("legacy_job_archived", "{n} من ترجمات الصفحات المحفوظة من إصدار أقدم لم تكن لها بيانات لغة الهدف. تم الاحتفاظ بها، لكن هذه اللغة ستُترجم من جديد لمنع اختلاط اللغات."),
+    ("file_no_pages", "هذا الملف بلا صفحات ولم يُفتح؛ ربما تالف أو فارغ."),
     ("missing_pydantic", "تبعية pydantic مفقودة. ثبّت متطلبات التطبيق بأمر pip install -r requirements.txt."),
     ("model_chat_not_identified", "لا يحمل أي نموذج في كتالوج الخادم بيانات قدرة محادثة صريحة. أدخل معرف نموذج قادر على المحادثة في الإعدادات ← النموذج؛ لم يُختر أي نموذج تلقائياً."),
     ("model_empty", "أدخل اسم نموذج أو دع التطبيق يكتشف واحداً من الخادم."),
@@ -236,6 +239,7 @@ static MESSAGE_KEYS: &[&str] = &[
     "model_chat_not_identified",
     "key_decrypt_failed",
     "legacy_job_archived",
+    "file_no_pages",
 ];
 
 // --------------------------------------------------------------------------
@@ -442,6 +446,7 @@ mod tests {
         "key_decrypt_failed",
         "legacy_job_archived",
         "missing_pydantic",
+        "file_no_pages",
     ];
 
     /// `cargo test` runs every `#[test]` in one process, and [`LANGUAGE`] is

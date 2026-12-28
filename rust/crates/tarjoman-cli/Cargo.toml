@@ -1,0 +1,22 @@
+[package]
+name = "tarjoman-cli"
+description = "Headless whole-book runner for Tarjoman — the Phase-1 gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tarjoman-cli"
+path = "src/main.rs"
+
+[dependencies]
+tarjoman-core = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Fixture PDFs are generated in-crate by `mkpdf`-style helpers rather than
+# committed, so the tests need a scratch directory.
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

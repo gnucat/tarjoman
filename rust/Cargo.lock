@@ -4689,6 +4689,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarjoman-cli"
+version = "3.7.0"
+dependencies = [
+ "serde_json",
+ "tarjoman-core",
+ "tempfile",
+]
+
+[[package]]
 name = "tarjoman-core"
 version = "3.7.0"
 dependencies = [
