@@ -1,0 +1,19 @@
+[package]
+name = "kaman-app"
+description = "Kaman AI Translator GUI — the iced port of translator_app_v3.py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The spike (RUST-REBUILD-PLAN.md §5): does iced 0.14 render Persian with
+# Arabic *contextual shaping* and bidi? One window, one paragraph, no core
+# dependency yet — the answer decides M3, not the other way round.
+[[bin]]
+name = "kaman-app"
+path = "src/main.rs"
+
+[dependencies]
+iced = { workspace = true }
+
+[lints]
+workspace = true

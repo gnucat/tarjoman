@@ -1,0 +1,36 @@
+[package]
+name = "kaman-core"
+description = "Qt-free core logic for Kaman AI Translator (config, engines, extraction, export)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+regex = { workspace = true }
+base64 = { workspace = true }
+sha1 = { workspace = true }
+thiserror = { workspace = true }
+
+# Extraction deps (landed with `src/extract` and `src/structure`):
+# mupdf    -> PDF/EPUB span-level extraction (`page.to_dict()`)
+# zip      -> EPUB container for native XHTML blocks
+# roxmltree-> XHTML parsing inside the EPUB
+# image    -> page images for vision requests (decoded by other modules)
+image = { workspace = true }
+mupdf = { workspace = true }
+zip = { workspace = true }
+roxmltree = { workspace = true }
+
+[dev-dependencies]
+# `tempdir` for the config/asset tests.
+tempfile = { workspace = true }
+
+# Windows-only: `log_encrypt_fallback` stamps `encrypt_fallback.log`.
+[target.'cfg(windows)'.dependencies]
+chrono = { workspace = true }
+
+[lints]
+workspace = true

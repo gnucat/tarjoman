@@ -1,0 +1,525 @@
+# Kaman AI Translator — Rust Rebuild Plan
+
+Rebuild the Python/PyQt6 codebase (~17.4k LOC source, ~13.7k LOC tests) in Rust,
+**excluding the Aether/Psiphon "secure connection" tunnel subsystem**
+(the thing `scripts/fetch_aether.py` fetches and `tunnel.py` runs).
+
+Status: **Phase 1 in progress** — `kaman-core` is ~95% ported (20 top-level
+modules + the `engines` and `extract` slices, 28 files, 27,488 LOC, 402 tests
+green). The **iced spike is done and passed**: `kaman-app` renders Persian with
+full Arabic contextual shaping and bidi (6.0 MB stripped release binary), so D1
+is a verified choice and not just an elimination (§4, §5). Decisions D1–D7 are
+**resolved**; the open questions in §8 are answered. What remains is listed in
+§5.
+
+---
+
+## 1. Scope
+
+### 1.1 What gets ported
+
+| Python | LOC | Role | Rust target |
+|---|---|---|---|
+| `kaman_core.py` | 6,233 | Qt-free core: config, DPAPI secrets, i18n message tables, 12 directions/prompts, chunking, context control, structure analysis, engines (Gemini / OpenAI-compatible / Anthropic), QC pipeline, output cleanup, page pipeline, PDF/EPUB extraction, glossary, JobStore, book export | `crates/kaman-core` (lib) |
+| `translator_app_v3.py` | 6,344 | PyQt6 shell: main window, settings dialog (4 tabs), batch dialog, workers (QThread), theme/RTL, crash guard, cursor contract, connection pill, export UI | `crates/kaman-app` (bin) |
+| `tests/*.py` | ~13,700 | ~50 standalone `check()`-style test scripts (no pytest) | `cargo test` (unit + integration) |
+| docs / README / CHANGELOG / .iss / icon | — | User docs, installer, icon | Adapted (drop tunnel sections) |
+
+### 1.2 What gets excluded (the Aether tunnel subsystem)
+
+| Dropped | LOC | Why |
+|---|---|---|
+| `tunnel.py` | 3,308 | Aether process lifecycle, port ladder, Windows Job Object, monitor, geo probing, proxy resolution |
+| `psiphon_servers.py` | 325 | Signed Psiphon server list (bootstrap for the tunnel) |
+| `updater.py` | 576 | Both update engines are tunnel cores (Aether + Psiphon list) |
+| `local_router.py` | 503 | Exists only to route 9Router through the tunnel ("Tunnel for localhost") |
+| `scripts/fetch_aether.py` | 136 | Fetches the Aether core into `vendor/` |
+| `vendor/` (Aether + Psiphon binaries) | — | Gitignored; no longer needed |
+| Tunnel-specific tests | ~5,000 | `test_tunnel_340/3418`, `test_tunnel_access_358`, `test_tunnel_flags_359`, `test_tunnel_ladder_350`, `test_tunnel_ui_340`, `test_stale_aether_3610`, `test_local_router_3417`, `test_updater_3419`, `test_job_object_3611`, `fake_aether.py` |
+| Tunnel UI/settings/strings | — | Settings "Secure connection" group, connection pill, monitor thread, mid-book tunnel rebuild (3.6.18), secure key-page browser window, tunnel strings in fa/en/ar |
+| Tunnel-adjacent tests (prune, don't drop whole) | ~3,000 | `test_browser_key_341`, `test_pill_*`, `test_identity_fallback_single_3510`, `test_3618`, `test_close_368`, `test_key_page_3511`, `test_settings_353/354/357`, `test_testconn_*` — keep the non-tunnel assertions |
+
+**Net ported source: ~12.6k LOC** (core + shell). Net dropped: ~4.85k LOC source + ~5k LOC tests.
+
+Note the ported Rust is *larger* than the Python it replaces (27.5k vs 6.2k for the
+core alone) — that is expected, not bloat. Python's dynamic typing, dict-key
+stringly-typed access and `**kwargs` defaults collapse into explicit types,
+`Option`, enums and real function signatures, and every one of those carries a
+doc comment and tests.
+
+### 1.3 What replaces the tunnel's job
+
+- **Direct connection** to the provider, full stop.
+- `reqwest` honors system/env proxies (`HTTPS_PROXY`) natively — the app already
+  supported a manual proxy field for Gemini and a system-proxy fallback, so the
+  engine-level `proxy_url` parameter stays. The tunnel was only ever a *source*
+  of a proxy URL; removing it leaves the knob intact for a future re-add.
+- Route badge (Direct / Secure / Connecting…) → static or removed.
+- "Get key" opens the provider page in the **normal browser** (no secure window,
+  no dedicated profile).
+- No mid-book tunnel rebuild; a dropped connection is just a transient error
+  (the existing retry/split-section paths already cover it).
+
+---
+
+## 2. Target architecture
+
+Keep the existing **core / shell split** — `kaman_core.py` is already Qt-free,
+which is exactly the seam that makes this rebuild tractable.
+
+```
+kaman-ai-translator/
+├── RUST-REBUILD-PLAN.md        this file
+├── kaman_core.py               Python tree — stays until parity (§5, M5)
+├── translator_app_v3.py
+├── kaman-ai-translator.iss
+└── rust/                       Cargo workspace (D6)
+    ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
+    ├── docs/iced-spike.png     the spike's window, as rendered on X11
+    └── crates/
+        ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
+        │   └── src/
+        │       ├── lib.rs               19 `pub mod` + re-exports
+        │       ├── types.rs       284  Lang, QualityMode, PageRoute
+        │       ├── error.rs       160  Message/Quota/Transient/Cancelled
+        │       ├── i18n.rs        740  fa/en/ar tables, msg(), msg_fmt()
+        │       ├── secrets.rs     280  DPAPI FFI + b64 + fallback log
+        │       ├── config.rs   1,423  Paths, Config, Profiles, migration
+        │       ├── jobs.rs        697  JobStore
+        │       ├── chunking.rs    286  pack_units/split_long_unit/rolling_context
+        │       ├── directions.rs 1,287 12 directions + prompt builders
+        │       ├── cleanup.rs   2,594  ZWNJ, markdown strip, FSI/PDI, response→output
+        │       ├── page.rs        710  text-layer health, repeated lines, routing
+        │       ├── qc.rs        1,977  suspicious paragraphs, review passes
+        │       ├── glossary.rs    642  candidates, prompt block, AI pass
+        │       ├── verify.rs      728  digits, numbers multiset, verification
+        │       ├── structure.rs 1,093  analyze_structure, prompt block, AI pass
+        │       ├── context.rs     963  BookContext, structure cleaning
+        │       ├── jsonutil.rs    501  parse_json_response and friends
+        │       ├── export.rs      859  TXT (BOM) / Markdown / HTML
+        │       ├── extract/
+        │       │   ├── mod.rs   1,239  3.6.13 layout engine + classification
+        │       │   ├── pdf.rs     738  mupdf edge, table markdown
+        │       │   └── epub.rs  2,090  _XhtmlBlocks, native XHTML
+        │       ├── _regexprobe.rs 105  regex-vs-re facts (§9)
+        │       ├── engines/        ← M1, done
+        │       │   ├── mod.rs   1,427  object-safe Engine trait, EngineBase,
+        │       │   │              make_engine, retry/timeout helpers, url host
+        │       │   ├── openai_compat.rs 2,451  3.5.8 probe, SSE stream,
+        │       │   │              model discovery, connection test
+        │       │   ├── gemini.rs      985  hand-rolled REST, vision,
+        │       │   │              indicator assets
+        │       │   ├── anthropic.rs   675  beta headers, cost estimation
+        │       │   └── cost.rs        446  page cost model, base64 image sizes
+        │       └── translate.rs  2,059  ← M2, done — the page pipeline:
+        │                              PageInput, PageRequest, PagePipeline,
+        │                              Shared/SharedRef, PageHooks, PageStats
+        ├── kaman-app/              ← M3; today: the passed iced spike
+        │   ├── src/main.rs          81 LOC — shaping/bidi window
+        │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
+        └── kaman-cli/              ← M4, src/ is EMPTY
+```
+
+**Concurrency model (locked):** `kaman-core` stays **synchronous** — blocking
+`reqwest`, std threads. The GUI owns worker threads. Parallel sections are capped
+at `config::MAX_PARALLEL_REQUESTS` (3) by the caller, mirroring Python's
+`BoundedSemaphore(3)`. No async runtime, no tokio. This keeps the core 100%
+headless-testable and makes the GUI framework the only thing that changes with D1.
+
+---
+
+## 3. Dependency mapping (Python → Rust)
+
+Decisions below are what was **actually built**, not what was proposed.
+
+| Python | Rust | Notes |
+|---|---|---|
+| PyQt6 | **iced 0.14** | D1. See §4. |
+| PyMuPDF (`pymupdf`) | `mupdf` 0.8 | Same underlying MuPDF C lib, so span-level extraction (the 3.6.13 rejoin logic) ports closely. Compiles MuPDF's C — slow first build, then cached. |
+| Pillow | `image` 0.15 | JPEG/PNG only, default-features off. |
+| `google-genai` SDK | `reqwest` + hand-rolled Gemini REST | Makes all three engines uniform. **M1.** |
+| `urllib` / `http.client` | `reqwest` 0.13 (blocking, json) | System + `HTTPS_PROXY` proxies replace the tunnel's plumbing. |
+| pydantic | `serde` / `serde_json` | Config validation is hand-written (`validate_config`), not derived. |
+| DPAPI (ctypes) | **raw `extern "system"` FFI** to crypt32/kernel32 | No `windows` crate. `cfg(windows)` means the Linux build never touches it; base64 fallback is what tests exercise. |
+| `zipfile` + `ElementTree`/`HTMLParser` | `zip` 9 + `roxmltree` 0.21 | EPUB native XHTML. `_XhtmlBlocks` is a streaming tokenizer, not a DOM — ported as one. |
+| `ThreadPoolExecutor` | `std::thread::scope` + semaphore | Max 3 parallel requests. |
+| `threading` / QThread | worker threads + channels | GUI-specific (M3). |
+| `json`/`re`/`base64`/`hashlib`/`tempfile`/`time` | `serde_json`/`regex`/`base64`/`sha1`/`tempfile`/`std::time` | `sha1`, not `sha2` — the job filename digest must match the Python one or existing `jobs/` files orphan. |
+| `collections.Counter` | `HashMap` / `BTreeMap` | |
+| `html` escape | hand-rolled | The `html_escape` crate was dropped; escaping lives in `export.rs`. |
+
+`chrono` is present for the RFC-3339 timestamps in `encrypt_fallback.log`, and is
+`cfg(windows)`-only — the fallback log is written by the DPAPI path alone.
+Likewise `tempfile` is a dev-dependency only.
+
+---
+
+## 4. Decisions — resolved
+
+**D1 — GUI framework: `iced` 0.14.** Not a spike outcome; an elimination:
+
+- **Tauri** — ruled out by the build environment, not taste: `webkit2gtk-4.1`,
+  `libsoup-3.0` and `javascriptcoregtk-4.1` are absent, so it cannot build here.
+- **egui** — ruled out on the top requirement: `fontdue` does no Arabic
+  *contextual shaping*, so a Persian-first UI renders isolated glyphs.
+- **iced** — `cosmic-text`/`rustybuzz` gives Arabic/Persian contextual shaping
+  **and bidi**, which is the #1 requirement (§7.1). Cost: a thinner widget set,
+  so tabs and dialogs are hand-built.
+
+Two facts about where that shaping actually lives, recorded because the dependency
+graph misleads:
+
+- `cosmic-text` (and the `rustybuzz` it drives) is a dependency of
+  `iced_graphics` / `iced_tiny_skia` — **not** of `iced_core`. `iced_core`'s own
+  text-adjacent dep, `lilt`, is *animation* ("interruptable, transition based
+  animations"), not shaping. Do not read it as the text engine.
+- `iced_core` ships `basic-shaping` and `advanced-shaping` features, so 0.14 can
+  do **less** shaping than it is capable of unless the right one is enabled.
+
+Feature set, given the Linux/Mac/Windows + lightweight requirement: **`default-
+features = false`** plus `["tiny-skia", "advanced-shaping", "x11", "wayland"]`.
+0.14's `default` pulls *both* renderers and both Unix backends, and `wgpu` is the
+heavy one (Vulkan + Metal + DX12 + OpenGL + WebGPU) and the usual source of
+blank-window reports. `tiny-skia` is the light renderer that still covers all
+three platforms. The executor is a three-way choice (`thread-pool` | `tokio` |
+`smol`) — take **`thread-pool`**, since §2 mandates a synchronous core with no
+async runtime. Environment check for the three targets: `gtk+-3.0`, `x11`,
+`wayland`, `fontconfig` and `freetype2` are present; `webkit2gtk-4.1` is not
+(which is what rules Tauri out). Only `x86_64-unknown-linux-gnu` is installed
+here, so the Mac and Windows legs are untested until M5.
+
+**The spike ran, and it passed.** `crates/kaman-app` is a real window now
+(`src/main.rs`, 81 LOC; screenshot in `rust/docs/iced-spike.png`): a Persian
+paragraph plus a mixed-script line, with a button toggling `Shaping::Advanced`
+against `Shaping::Basic` so the difference is visible on screen rather than
+inferred. On Linux/X11 with `tiny-skia`: contextual forms connect, lam-alef
+joins, ZWNJ gaps hold, word-final forms appear, and the bidi line keeps its
+LTR islands (`with Latin iced-0.14`, the digit runs) in logical order while the
+paragraph itself runs RTL. Release binary: **6.0 MB stripped** (`lto`,
+`codegen-units = 1`) — the "lightweight" requirement, quantified.
+
+Three facts the spike cost, recorded so M3 does not rediscover them:
+
+- **iced 0.14 does not consult system fonts.** The global `FontSystem`
+  (`iced_graphics::text::font_system`) starts from `Iced-Icons` alone (plus
+  Fira Sans under the `fira-sans` feature), so an Arabic-script UI renders
+  tofu unless the app *bundles* its font: `Application::font(bytes)` loads it
+  and `.default_font(Font::with_name("Vazirmatn"))` selects it. Vazirmatn
+  (OFL) is bundled in `crates/kaman-app/assets/fonts/` — one answer for all
+  three platforms, where the installed fonts differ.
+- **`Shaping` is not at iced's root** (E0432): it lives in
+  `iced_core::widget::text` and is reachable as `iced::widget::text::Shaping`.
+  Same for `LineHeight`, which `.line_height(1.8)` accepts via `From<f32>`.
+- **The 0.14 entry point is `iced::application(boot, update, view)`** with a
+  builder (`.title()`, `.font()`, `.default_font()`, `.window()`, `.run()`),
+  not the 0.12 `Application` trait plus `iced::Program`. `boot` is any
+  `Fn() -> State`; `update` and `view` are plain fns.
+
+What the spike does *not* settle: paragraph **alignment** still defaults to
+left, and the default theme is light — RTL layout and theming are M3's work,
+not the renderer's.
+
+**D2 — 9Router / `local_router`: dropped** with the tunnel.
+**D3 — Updater: dropped** with the tunnel.
+**D4 — Data compatibility: yes.** Read the existing
+`%APPDATA%\kaman-ai-translator\config.json` + `jobs/`; match the stored
+`dpapi:` / `b64:` prefixes so a Python-written key decrypts here. `config.json`
+is set aside as `.corrupt.bak` rather than lost when unparseable.
+**D5 — Platform: Windows-only target**, but it must build and test on Linux now,
+so DPAPI is `cfg(windows)` and the base64 path is what CI exercises.
+**D6 — Repo placement: `rust/` workspace inside this repo.** The Python tree
+stays until parity (§5, M5).
+**D7 — Version: `3.7.0`**, continuing the Python line.
+
+---
+
+## 5. Roadmap & status
+
+### Phase 1 — Core port — **~95% done**
+
+| # | Slice | Status |
+|---|---|---|
+| 1 | `types` `error` `i18n` `config` + `secrets` (DPAPI) `jobs` `chunking` `directions` | ✅ done |
+| 2 | `structure` `context` `jsonutil` `extract/{mod,pdf,epub}` | ✅ done |
+| 3 | `cleanup` `page` `qc` `glossary` `verify` | ✅ done |
+| 4 | `export` | ✅ done |
+| 5 | `engines` + `make_engine` + parallel cap | ✅ done |
+| 6 | `translate_page` — the page pipeline | ✅ **M2 done** |
+| — | Port the ~30 Qt-free `tests/*.py` scripts | 🔶 partial (402 `#[test]` in-crate; integration scripts pending) |
+
+The core is functionally complete: every module of `kaman_core.py` has a Rust
+equivalent and the whole suite is green. What is left inside Phase 1 is the
+test-script port, and outside it M3–M5.
+
+### Remaining milestones
+
+**M1 — `engines/`. ✅ Done.** `mod.rs` (object-safe `Engine` trait + `EngineBase` +
+`make_engine`, 1,427 lines), `openai_compat.rs` (2,451), `gemini.rs` (985),
+`anthropic.rs` (675), `cost.rs` (446). Python L2763–3895 (~1,130 lines): three REST
+engines, model discovery, SSE streaming, retry/backoff, cost estimation,
+`ensure_indicator_assets`. The Gemini SDK is hand-rolled REST, so all three engines
+share one transport, one retry policy and one cancellation contract.
+
+Two contract notes that the tests now pin down (both cost a debugging cycle —
+see §9.4 lesson 6):
+
+- The 3.5.8 loopback probe (`loopback_is_listening`) is a bare TCP connect that
+  sends nothing, so it is a *probe*, not a request. The scripted-server fixture
+  recognises it and does not hand it a canned reply — otherwise the first
+  scripted reply is spent on the probe and every later assertion is off by one.
+- "Nothing is listening" is exercised against **port 1**, not against an
+  ephemeral port that was bound and dropped: a dropped port can be re-grabbed by
+  a concurrently-running test's own fixture.
+
+**M2 — `translate_page`. ✅ Done.** Python L4045–4282 → `translate.rs`, 2,059
+lines, 21 tests. This is the orchestration core that glues M1 and everything
+above it together: extraction, the 3-way route decision, chunking, the rolling
+context, the process-wide request cap, quota-stop, the transient split-and-retry
+ladder, verification and the review passes.
+
+Four contract notes the tests now pin down, each of which cost a debugging cycle:
+
+- **One `PagePipeline` per page, not one per branch.** Python created the
+  `stats` dict, `quota_stop`, `stats_lock` and the 480s `deadline` once at the
+  top of `translate_page`, and every chunk — the recursive ones included —
+  shared them. Building the pipeline three times, once per route branch, gave
+  three deadlines, three request counts and a quota flag nothing could see.
+  The shape now is `PagePipeline` (owns the `&mut Engine`, so `generate`'s
+  `&mut self` is satisfied without a lock) plus `Shared`/`SharedRef` behind an
+  `Arc<Mutex<_>>` for everything the chunks share.
+- **`PageStats::requests` has two writers, and both are load-bearing.**
+  `SharedRef::note_request_absolute` is the engine's own `on_request` callback
+  (Python's `engine.on_request = _on_request`), installed by `translate_page`;
+  `SharedRef::note_request` is Python's `finally` fallback for an engine that
+  never moved its counter. The real engines exercise the first, a fake in the
+  tests exercises the second, and `request_counts_cover_this_page_only` /
+  `an_engine_that_does_not_count_still_charges_the_page` keep both honest.
+- **`PageHooks::on_requests` is owned; the other three are borrowed.** It is
+  called from inside `generate`, through the `Arc` the page's state lives
+  behind, so it must outlive the borrow that set it. That is also why `Shared`
+  carries no `Debug` derive: `Box<dyn FnMut>` has none.
+- **The QC counters are accumulated on a local and merged back.**
+  `review_pass` / `agreement_repair_pass` take `&mut QcStats` while their
+  `generate` closure re-locks `Shared`, so the live struct cannot be handed
+  over; `SharedRef::qc_snapshot` + `merge_qc` is the port of Python mutating
+  the `stats` dict in place. Cloning into a local and dropping it was a silent
+  no-op until `the_qc_counters_reach_the_page_stats` caught it.
+
+What M1 leaves it to consume, so it is written against a known surface:
+
+- `Engine` is object-safe; `make_engine` builds one from a `Config` profile and
+  hands back a `Box<dyn Engine>`. `as_any` is the `isinstance` substitute for
+  reading a provider-specific knob (Anthropic's cost estimate, Gemini's model
+  list) without naming the type.
+- `generate(prompt, system, image_png, json_mode, on_delta) -> Result<String>`.
+  `system` is the *effective* prompt (direction + quality block already folded
+  in — §9.2). `on_delta` receives the **accumulated** reply, throttled, not one
+  incremental piece.
+- `RunStats` already exists in `engines/mod.rs` as the shape `translate_page`
+  builds and the engine reads `requests` off.
+- Cancellation is cooperative: `EngineBase::check_cancel` runs *before* a prompt
+  is recorded, so a cancelled engine never starts a request. `test()` propagates
+  `Error::Cancelled` rather than reporting a failed connection.
+- Parallelism is the caller's job — the crate is synchronous (§2).
+
+**M2.5 — the iced spike. ✅ Done.** The question §7.1 leaves open is answered:
+0.14's `cosmic-text` **does** Arabic/Persian contextual shaping and bidi on this
+toolchain, verified visually on Linux/X11 (`rust/docs/iced-spike.png`). The API
+traps, the bundled-font decision and the release-binary size live in §4 D1.
+`kaman-app` is no longer empty: an 81-LOC window plus two Vazirmatn faces.
+
+**M3 — `kaman-app` (iced GUI).** `translator_app_v3.py`, 6,344 lines → `src/`
+holds only the spike. Slices: shell + theme/RTL + UI i18n → main window (page view,
+navigation, source/translation panels) → single-page + worker → batch dialog +
+batch worker (pause/resume/cancel, per-page save) → settings dialog (4 tabs) +
+provider switching + model discovery → connection test, Anthropic cost dialog,
+quota guard, fallback chain → export UI, reviewed marks → worker lifecycle /
+crash guard / close semantics. **The weakest testability area** (§6).
+
+**M4 — `kaman-cli`.** Headless batch runner for tests/CI. Doubles as the Phase-1
+gate: whole-book translation with no GUI.
+
+**M5 — Packaging, CI, docs, parity.**
+- Adapt `kaman-ai-translator.iss` (Inno Setup); drop vendor Aether files.
+- GitHub Actions on `windows-latest`: `cargo test` + `cargo build --release` +
+  installer. The repo currently has no CI.
+- Strip tunnel sections from README / docs / CHANGELOG / THIRD_PARTY_NOTICES;
+  drop PyQt/PyMuPDF notices, add Rust crate notices.
+- Retire the Python tree once parity is reached.
+
+---
+
+## 6. Testing strategy
+
+- **Core:** headless unit tests, 402 today. Tests live in-crate
+  (`#[cfg(test)] mod tests`) per module, which is why the port has been able to
+  check itself against Python continuously.
+- **Fixtures:** the Python tests generate PDFs via PyMuPDF (`make_pdf`); the Rust
+  side builds `PageDict` fixtures by hand instead, so layout rules are exercised
+  without a real PDF. Real fixture books are still worth committing for M5.
+- **GUI (M3):** framework-dependent and the weakest area — Qt offscreen +
+  `pump_until` has no direct iced equivalent. Mitigation: keep the core fully
+  headless-testable, and give the GUI smoke tests plus a manual QA checklist.
+  This trade-off is inherent to the rebuild, not a gap to close later.
+- **Runner upgrade:** standalone `check()` scripts → `cargo test` + CI.
+
+---
+
+## 7. Risks & mitigations
+
+1. **Arabic/Persian shaping in the GUI framework** — the #1 risk. *Resolved
+   twice over:* D1 chose `cosmic-text`/`rustybuzz`, and the M2.5 spike then
+   verified it visually on Linux/X11 — shaping, bidi, ZWNJ, lam-alef
+   (`rust/docs/iced-spike.png`). Residual: shaping correctness ≠ layout
+   correctness. RTL alignment, theming and the Mac/Windows legs are M3/M5.
+2. **PDF extraction fidelity** — PyMuPDF's span-level quirks (line rejoin,
+   dominant span size, quote/footnote classification). *Mitigated:* the `mupdf`
+   crate wraps the same C lib, and the 3.6.13 logic is ported explicitly with
+   hand-built fixtures. Residual: no `find_tables()` in `mupdf`, so
+   `PdfDoc::table_markdown` returns `[]` (rendering is ported and unit-tested).
+3. **Gemini SDK parity** — fallback chain, busy retries, JSON mode, vision,
+   loopback no-proxy guard. *Mitigated by M1's design:* hand-rolled REST, tested
+   against a mock server.
+4. **Concurrency translation** — threads → std threads/channels; QThread signals
+   → framework events. *Mitigated:* core stays sync (§2); GUI owns the shell.
+5. **DPAPI + config migration** — keys must survive the upgrade. *Mitigated:*
+   stored prefixes matched; a Python-written config decrypts here; corrupt files
+   are set aside, not lost.
+6. **Test-port volume** — ~13.7k LOC of tests, ~5k dropped, ~3k pruned.
+   *Partially done:* 402 in-crate tests; the ~30 Qt-free scripts remain.
+7. **Scope** — 31k LOC is a multi-week effort. *Mitigated:* phase gates; core
+   first; GUI behind the seam.
+
+---
+
+## 8. Open questions — all resolved
+
+D1–D7 are answered in §4. Nothing here blocks M1.
+
+The one thing still worth a decision: **whether to retire the Python tree at
+parity** (M5) or keep it as a reference implementation. Recommendation: retire
+it, but keep `tests/*.py` around until the Qt-free scripts are all ported, since
+they are the executable spec for behaviour the Rust side has to match.
+
+---
+
+## 9. Deviations, and what they mean
+
+Recorded so a future reader can tell a deliberate choice from an accident.
+
+### 9.1 `regex` is not Python's `re`
+
+Two facts, held in `_regexprobe.rs` because neither belongs to one module:
+
+- **`\w` differs.** Python matches `str.isalnum() or c == '_'`; U+200C (ZWNJ) is
+  category `Cf`, so Python excludes it and `regex` includes it. A greedy `\w{2,}`
+  therefore swallows an existing half-space and re-inserts one. `cleanup`'s word
+  class is a positive `[\p{Alphabetic}\p{M}\p{N}\p{Pc}]` set instead.
+- **`Regex::split` does not interleave capture groups.** Python's
+  `re.split(r"(,)", "a,b")` returns `['a', ',', 'b']`; `regex`'s returns only the
+  pieces. The title-digit pass walks matches by hand.
+
+Also: `Regex::replace` substitutes the **first** match only, where `re.sub`
+replaces all — that bug surfaced as `**Chapter One**` → `Chapter One**`.
+
+### 9.2 Python's dynamic semantics have no Rust equivalent
+
+- `Direction::system` is the **effective** prompt: Python folds `_QUALITY_COMMON`
+  and the target-language block into every `DIRECTIONS` entry at import time, so
+  callers must *not* re-append them.
+- `msg_fmt(key, args)` is a hand-rolled single-pass `{key}` substituter, because
+  Python's `.format(**kwargs)` has no direct analogue.
+- `as_text` renders a nested object as compact JSON where Python renders `repr`.
+- Any `Err` from `generate` returns the draft: Python caught only
+  `TranslationError`, and the Rust `Error` enum has no such split.
+- Python's identity semantics aren't modelled (`ai_structure_pass` returning the
+  *same* `local` object); `AiStructure` carries a shape plus an `ai` flag.
+
+### 9.3 Known gaps in the port
+
+- No `find_tables()` in `mupdf` → `table_markdown` returns `[]`.
+- No italic char flag in mupdf's `TextCharFlags` → italic comes from the font.
+- `decode_charrefs` covers ~110 named entities vs Python's 2200+.
+- `word_set` uses `to_lowercase()`, not `casefold()` (diverges only on ß /
+  ligatures, none of which survive `[a-z0-9']+`).
+- No CDATA mode in the EPUB parser — `HTMLParser` switches to raw text inside
+  `<script>`/`<style>`, but `_skip` discards that text anyway.
+- `tests/test_v3.py` is stale: it asserts
+  `response_to_output(plain, "en2fa") == plain`, but current Python isolates the
+  Latin run. The Rust test asserts *current* behaviour and says so.
+- `tests/test_quality_350.py::test_max_review_is_targeted_and_economical` fails
+  **in Python** (L360). Python's own bug; the Rust equivalent passes.
+- **Only `x86_64-unknown-linux-gnu` is installed**, so the Windows path is
+  unverified: the DPAPI FFI, `secrets::append_line` and the `chrono` dependency
+  are all `cfg(windows)` and have never been compiled here. Worth a
+  `windows-latest` run in M5 before calling the port done.
+- `Engine::generate` has no per-call *direction* argument — the caller passes the
+  already-built `system` prompt (§9.2). M2 must not re-append the quality block.
+  `PagePipeline::new` is the only place that folds a `structure_block` in.
+- **`translate_page_parallel` is not actually parallel.** `Engine::generate`
+  takes `&mut self`, so N threads cannot each hold `&mut engine`; the chunks are
+  driven through one engine, in order. Python's `ThreadPoolExecutor` shared one
+  engine across the pool too, but without a lock, so its requests were at least
+  *interleaved* rather than serialized. The output order is identical either way
+  and that is the property the tests pin; genuine concurrency needs one engine
+  per thread, which is an M3 decision, not a port bug.
+- **Quota stickiness is not observable through `translate_page`.** A quota error
+  `break`s the retry loop and returns `Err`, aborting the whole page — which is
+  what Python's `?` did in the halves loop. `SharedRef::quota_stop` does latch,
+  but with nothing else in flight there is nothing left to observe it, so it is
+  pinned by a direct `SharedRef` test instead.
+- **`PageInput::render_png` is a caller obligation, not a page guarantee.** The
+  vision route asks for pixels at `VISION_SCALE` and sends `None` when the page
+  will not render. Python had the same shape (a PyMuPDF pixmap could fail), but
+  there the failure was visible on the page object.
+- **The spike bundles one used font face.** `Vazirmatn-Bold.ttf` sits in
+  `crates/kaman-app/assets/fonts/` unused; M3 needs it for headings. Whether a
+  second family (e.g. a naskh for quotations) is wanted is an open question,
+  not a gap yet.
+- **iced's default text alignment is left and its default theme is light** —
+  the spike shows Persian left-aligned in a light window. M3 must set RTL
+  alignment and a theme explicitly; neither is a renderer limitation.
+
+### 9.4 Porting-process lessons
+
+Worth keeping, because they recurred:
+
+1. **Verify a test against Python before trusting it.** Most of the early
+   red-then-green cycles were *test* bugs, not port bugs — a `repeat(40)` that
+   is 160 chars not 200, a `rolling_context` case where the space lands past the
+   `< 80` guard, a job test expecting an overwritten value back. M1 repeated this
+   exactly: of the 11 `engines/` failures, **7 were test bugs, not port bugs** —
+   a wrong base64 expectation (`"+/8="`, not `"+//="`), a half-open range whose
+   char count was off by one, a retry test that had left test mode *on* and then
+   asserted a retry, and a Gemini test asserting `generationConfig` was omitted
+   when only `temperature` is. The remaining 4 were real, and two of them were in
+   the *fixture* rather than the engine: the loopback probe consuming a script
+   slot, and the dropped-ephemeral-port race below.
+2. **`write_file` does not create parent directories.** `create_directory` needs
+   an absolute path.
+3. **Multi-edit batches report success even when one edit misses.** Re-grep
+   after a batch rather than trusting "Edited successfully". An edit whose old
+   and new text differ only subtly can silently no-op — re-read to confirm.
+4. **Persian/Arabic counts are `.chars().count()`, never byte `len()`.**
+5. **Test isolation:** `Paths::temp()` per test, or a test wipes the owner's real
+   key — the 3.6.17 lost-key bug.
+6. **The port's own test harness needs the same scrutiny as the port.** Three
+   traps cost a full debugging cycle each in `openai_compat.rs`:
+   - *Ephemeral-port theft.* `TcpListener::bind("127.0.0.1:0")` then `drop`
+     returns a port that a concurrently-running test's fixture can re-grab, so
+     "nothing is listening" was sometimes answered by another test's server.
+     Use **port 1**.
+   - *`Content-Length` ends a "quiet stream".* A fixture that declares a length
+     and then pauses makes the reader see EOF at the declared byte, not a stall.
+     Omit the header when the reply is meant to be paused, and use `<=` (not
+     `<`) for a full-body pause offset.
+   - *`TcpListener::set_read_timeout` does not exist* — a stall fixture needs
+     non-blocking `accept` plus a sleep, or the worker hangs forever.
+7. **`cargo check` without `--all-targets` hides `#[cfg(test)]` errors**, and the
+   grep index goes stale on `engines/*.rs` (phantom line numbers, a 4-arg `new`
+   that is really 5). Trust `read_file` over both.
+8. **Read the fetched crate source before trusting an API from memory.** iced
+   0.14 moved `Shaping` off iced's root, replaced the `Application` trait with
+   `iced::application(...)` plus a builder, and hides system-font discovery —
+   each of those cost a compile cycle or a wrong expectation. `grep` the
+   registry sources (`~/.cargo/registry/src/…`) instead of guessing.

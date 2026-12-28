@@ -44,3 +44,6 @@ Thumbs.db
 # translator_app_v3.exe
 # Aether tunnel core (fetched by scripts/fetch_aether.py; AGPL/GPL binaries, not source)
 vendor/
+
+# Rust (Cargo workspace under rust/; the lockfile IS tracked)
+rust/target/

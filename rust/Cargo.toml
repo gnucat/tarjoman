@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+# kaman-cli is added here as it becomes real, so that
+# `cargo build` stays fast while the core is being ported.
+members = ["crates/kaman-core", "crates/kaman-app"]
+
+# `kaman-core` is a workspace dependency for those crates before they exist;
+# cargo's `unused_workspace_dependencies` lint has nothing to see yet.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.package]
+version = "3.7.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+kaman-core = { path = "crates/kaman-core", version = "3.7.0" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", features = ["blocking", "json"] }
+regex = "1"
+base64 = "0.22"
+sha1 = "0.10"
+thiserror = "2"
+tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Heavy / C-binding deps — added to kaman-core only when their module lands.
+image = { version = "0.15", default-features = false, features = ["jpeg", "png_codec"] }
+mupdf = "0.8"
+zip = "9"
+roxmltree = "0.21"
+
+# GUI (D1). `default-features = false` on purpose: iced 0.14's defaults pull
+# *both* renderers and both Unix backends, and `wgpu` — Vulkan + Metal + DX12 +
+# OpenGL + WebGPU — is the heavy one and the usual source of blank windows.
+# `tiny-skia` covers Linux, macOS and Windows with far less to ship; `x11` and
+# `wayland` are the two Linux backends; `thread-pool` keeps the executor from
+# dragging in an async runtime (§2).
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "advanced-shaping",
+    "thread-pool",
+    "x11",
+    "wayland",
+] }
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
