@@ -148,6 +148,11 @@ pub struct PdfDoc {
     doc: Document,
     /// `doc.name`, the first key of Python's boilerplate cache key.
     name: String,
+    /// [`MetaField::Title`] / [`MetaField::Author`] read once at open, because
+    /// [`BookSource::meta_title`] hands out a `&str` and MuPDF's metadata is
+    /// owned. Python read `doc.metadata` per call; the value never changes.
+    title: String,
+    author: String,
 }
 
 impl PdfDoc {
@@ -160,17 +165,25 @@ impl PdfDoc {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Ok(PdfDoc { doc, name })
+        Ok(Self::with_meta(doc, name))
     }
 
     /// `pymupdf.open(stream=bytes)` — the in-memory form the test suite used.
     pub fn from_bytes(bytes: &[u8], magic: &str) -> Result<Self, crate::Error> {
         let doc = Document::from_bytes(bytes, magic)
             .map_err(|e| crate::Error::msg(format!("open document: {e}")))?;
-        Ok(PdfDoc {
+        Ok(Self::with_meta(doc, String::new()))
+    }
+
+    fn with_meta(doc: Document, name: String) -> Self {
+        let title = doc.metadata(MetadataName::Title).unwrap_or_default();
+        let author = doc.metadata(MetadataName::Author).unwrap_or_default();
+        PdfDoc {
             doc,
-            name: String::new(),
-        })
+            name,
+            title,
+            author,
+        }
     }
 
     /// The underlying MuPDF document, for callers that need the raw API.
@@ -203,6 +216,16 @@ impl PdfDoc {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
+    }
+
+    /// The cached [`MetaField::Title`], as [`BookSource`] needs it.
+    pub fn cached_title(&self) -> &str {
+        &self.title
+    }
+
+    /// The cached [`MetaField::Author`].
+    pub fn cached_author(&self) -> &str {
+        &self.author
     }
 
     /// `doc.get_toc()` — the outline, flattened to reading order.
@@ -248,6 +271,35 @@ pub enum MetaField {
     Title,
     /// `info:Author`.
     Author,
+}
+
+/// Python's `build_book_context(doc, ...)` read `doc.metadata` and
+/// `doc.get_toc()` straight off the document; [`crate::context::BookContext`]
+/// asks for them through [`BookSource`] instead so it need not depend on
+/// `mupdf`. An empty cached value is "no metadata", matching Python's
+/// `doc.metadata.get("title")` returning `None` / `""`.
+impl crate::context::BookSource for PdfDoc {
+    fn meta_title(&self) -> Option<&str> {
+        if self.title.is_empty() {
+            None
+        } else {
+            Some(&self.title)
+        }
+    }
+
+    fn meta_author(&self) -> Option<&str> {
+        if self.author.is_empty() {
+            None
+        } else {
+            Some(&self.author)
+        }
+    }
+
+    /// Always `Some`: a PDF with no outline yields an empty `Vec`, which is how
+    /// `build_book_context`'s `if toc:` guard behaved in Python.
+    fn toc(&self) -> Option<Vec<crate::context::TocEntry>> {
+        Some(self.toc())
+    }
 }
 
 /// Walk an outline depth-first, PyMuPDF order.

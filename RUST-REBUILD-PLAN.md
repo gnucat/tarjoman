@@ -76,9 +76,10 @@ kaman-ai-translator/
 └── rust/                       Cargo workspace (D6)
     ├── Cargo.toml              [workspace] members = [core, app] (cli at M4)
     ├── scripts/
-    │   └── gen_ui_strings.py    187  generates kaman-app's UI string table
+    │   ├── gen_ui_strings.py    187  generates kaman-app's UI string table
+    │   └── mkpdf.py              81  dependency-free fixture PDF (screenshot book)
     ├── docs/                   iced-spike.png, m3-shell-{rtl,ltr}.png,
-    │                           m3-langbar-{rtl,ltr}.png
+    │                           m3-langbar-{rtl,ltr}.png, m3-book-{rtl,ltr}.png
     └── crates/
         ├── kaman-core/         (lib — NO GUI deps; 27,488 LOC, 402 tests)
         │   └── src/
@@ -117,10 +118,13 @@ kaman-ai-translator/
         │       └── translate.rs  2,059  ← M2, done — the page pipeline:
         │                              PageInput, PageRequest, PagePipeline,
         │                              Shared/SharedRef, PageHooks, PageStats
-        ├── kaman-app/              ← M3, slice 1 done — the shell
-        │   ├── src/main.rs     272  App/Message/update: window chrome,
-        │   │                    theme, RTL, UI i18n, rfd file pick
-        │   ├── src/view.rs     274  the bars + workspace (init_ui port)
+        ├── kaman-app/              ← M3, slices 1–2 done — the app
+        │   ├── src/main.rs     711  App/Message/update: window chrome, theme,
+        │   │                    RTL, UI i18n, rfd pick, page turn, translate
+        │   ├── src/book.rs     672  Book/PageJob: open, structure, navigation,
+        │   │                    per-page translate worker, stats, review
+        │   ├── src/view.rs     419  the bars + workspace, page image/text and
+        │   │                    translation panels (init_ui port)
         │   ├── src/strings.rs  790  GENERATED — edit the generator, not this
         │   └── assets/fonts/        Vazirmatn Regular + Bold (OFL), bundled
         └── kaman-cli/              ← M4, src/ is EMPTY
@@ -342,8 +346,8 @@ weakest testability area** (§6). Slice order, and where each stands:
 | # | Slice | Status |
 |---|---|---|
 | 1 | Shell — window chrome, theme, RTL, UI i18n | ✅ **done** |
-| 2 | Main window — page view, navigation, panels | ⬜ **next** |
-| 3 | Single-page translation + worker | ⬜ |
+| 2 | Main window — page view, navigation, panels | ✅ **done** |
+| 3 | Worker lifecycle — busy lock, status, progress, cancel | ⬜ **next** |
 | 4 | Batch dialog + batch worker (pause/resume/cancel) | ⬜ |
 | 5 | Settings dialog (4 tabs) + provider switching | ⬜ |
 | 6 | Connection test, cost dialog, quota guard, fallback | ⬜ |
@@ -369,13 +373,40 @@ RTL mirrored, Persian-Indic digits, light; `ui_lang=en, theme=dark,
 direction=fa2en` → LTR, ASCII digits, dark, page column left; `ui_lang=ar,
 theme=light, direction=en2ar` → RTL, Arabic-Indic digits, Arabic strings.
 
-**Slice 2 is next**, and it is where the shell stops being a picture: opening
-and parsing a book through the `rfd` pick via `extract::pdf`, the page image
-and text views, page navigation, and the source/translation panels fed by
-`translate_page`. `view.rs` already carries the placeholder columns and the
-disabled buttons that slice fills in.
+**Slice 2 — done.** `kaman-app` gained `book.rs` (672): `Book` (owns a
+`PdfDoc`, the page cursor, the `JobStore`, structure and stats), `PageJob` +
+`page_translation` (the worker: re-opens the document on its own thread because
+`mupdf::Document` is not `Send` — the Rust analogue of Python's `view_doc`), and
+`sample_book`, the dependency-free fixture used by every app-level test. `main.rs`
+(711) grew the message set and a `blocking()` helper that runs work on a thread
+and maps a dropped sender to `Noop` for a window closed mid-task. `view.rs`
+(419) renders the real panels: the page image via `iced::widget::image` (the
+`image` feature), the source text (right-aligned when RTL), and the translation
+panel, with every button locked per `setEnabled` semantics.
 
-Two things slice 1 deliberately leaves open, both recorded in §9.3: the
+What is ported: opening a book from the `rfd` pick (or `KAMAN_OPEN`, the env
+seed used for screenshots), the page image / source-text toggle, page
+navigation with bound checks, translating the current page into the panel with
+`translate::translate_page`, storing it per page in the `JobStore`, the copy
+button, the reviewed mark (refused without a translation, and persisted), and
+the translated/reviewed stats line. `PdfDoc` now implements `context::BookSource`,
+closing the last core gap slice 2 needed; `engines/mod.rs` gained the
+`Box<E>` / `&mut E` blanket `Engine` impls so `translate_page` can accept
+`make_engine`'s `Box<dyn Engine>`.
+
+Verified on screen in two configurations (`rust/docs/m3-book-ltr.png`,
+`m3-book-rtl.png`): a 6-page book opened, page 1 of 6 with Next enabled and
+Previous/Copy/Save locked, the page image rendering real content, the stats
+line, and the RTL run mirroring the workspace with the translation column
+first. The `KAMAN_OPEN` seed is untested on purpose — it reads process-global
+env, which the parallel runner makes racy (§9.4 lesson 12).
+
+**Slice 3 is next**: the worker lifecycle — busy locking of every control,
+the status and progress bars, partial streaming through `PageHooks::on_partial`,
+and cancel. Slice 2 deliberately sends `PageHooks::default()`, so nothing
+streams yet.
+
+Two things slice 1 deliberately left open, both recorded in §9.3: the
 paper-and-ink palette is only partly ported, and `btn_save`'s three-item menu
 has no iced `dropdown` equivalent yet.
 
@@ -543,6 +574,27 @@ Gaps opened by M3 slice 1 (the shell), recorded rather than hidden:
   GUI run mutates the user's `config.json`; see §9.4 lesson 9 for the trap it
   set.
 
+Gaps opened by M3 slice 2 (the main window), recorded rather than hidden:
+
+- **Structure analysis never runs.** Python's `auto_analyze_structure` fires on
+  open (`structure_auto`); here `job.structure()` stays `None`, so the
+  structure block is empty and the rich context carries only the document
+  metadata and the TOC chapter. Deferred to slices 5/6.
+- **No boilerplate set is derived.** `PdfPage::extract_text(&boiler)` takes the
+  header/footer set as a parameter; Python derived it per page with
+  `detect_repeated_lines`. Slice 2 passes `&[]`, so page text is returned
+  uncleaned.
+- **Glossary candidates are missing from the context.** Python's `_rich_context`
+  passes `structure["glossary_candidates"]`; `BookContext` has no field for
+  them, so nothing is offered to the prompt until the structure analysis above
+  lands.
+- **`translate_page` is called with `PageHooks::default()`.** No progress, no
+  partial streaming, no cooperative cancel — those belong to slice 3's worker,
+  and the page is translated to completion before the panel updates.
+- **The whole-book button is inert.** `Translate whole book` is drawn disabled
+  because the batch worker is slice 4; the button exists so the nav row is
+  faithful.
+
 ### 9.4 Porting-process lessons
 
 Worth keeping, because they recurred:
@@ -618,3 +670,35 @@ Worth keeping, because they recurred:
     Also: a closure returning borrowed `&str`s fails E0106 — name the function;
     and `fn f(rtl: bool) -> Element<'_, _>` needs `Element<'static, _>` when it
     takes no reference.
+12. **iced 0.14 API traps hit by slice 2**, each of which cost a cycle:
+    `Task<T>` has no `is_none()` — use `task.units()` (0 for `Task::none()`);
+    the clipboard is `iced::clipboard::write::<T>(contents)` returning a
+    `Task<T>`, there is no `iced::widget::clipboard`; `Handle::from_memory` is
+    gone — it is `iced::core::image::Handle::from_bytes(impl Into<Bytes>)`,
+    behind iced's `image` feature; `Task::perform` maps a `Result` receiver, so
+    the closure must handle `Canceled` (map it to a no-op message).
+13. **A hand-built PDF without an xref table is the worst kind of fixture
+    bug.** MuPDF tolerates the missing table for the catalog and page tree —
+    `page_count()` comes out right — and silently drops the content streams, so
+    every page renders blank and extracts empty text. The symptom hid behind
+    tests that never looked at page text. Both fixture builders (`scripts/mkpdf.py`
+    and `book.rs`'s `sample_book`) now emit a real xref, and
+    `sample_pages_extract_real_text` asserts the text, which is what would have
+    caught it the first time.
+14. **`cargo check` does not produce a binary.** Run `cargo build` before
+    launching the app, or you screenshot a stale executable — it happened twice
+    here. Likewise a `KAMAN_OPEN` env seed is handy for screenshots but cannot
+    be tested: process-global env is racy under the parallel runner (§9.4
+    lesson 10).
+15. **`mupdf::Document` is not `Send`.** The worker that translates a page
+    therefore re-opens the document from its path on its own thread rather than
+    borrowing one — the Rust shape of Python holding a second `view_doc` handle.
+    Related: `Box<E>` and `&mut E` need blanket `Engine` impls, or a
+    `Box<dyn Engine>` from `make_engine` will not satisfy `translate_page`.
+16. **Screenshotting an iced window on X11 is a loop, not a command.** iced
+    ships `WM_CLASS = "", ""`, so the window manager barely manages it and the
+    window ends up `IsUnMapped`; set `WM_CLASS` with `xprop`, remap with
+    `wmctrl -i -a`, and retry until `xwininfo` reports `IsViewable` before
+    capturing. `import -window <id>` and `xwd -id` both fail; `import -window
+    root` plus `convert -crop` at *absolute* geometry is the only path that
+    worked, and `wmctrl -b add,above` unmaps the window instead of raising it.

@@ -492,6 +492,79 @@ pub trait Engine: Send + fmt::Debug {
     fn as_any_mut(&mut self) -> Option<&mut dyn Any>;
 }
 
+/// `Box<dyn Engine>` and `&mut dyn Engine` are themselves engines.
+///
+/// [`make_engine`] hands back a `Box<dyn Engine>` and [`crate::translate::translate_page`]
+/// takes `E: Engine`, so without this the GUI worker could not pass the box it
+/// was given: the trait is object-safe (so the box can be *made*) but nothing
+/// said the box could be *used* as an engine. Both impls forward every method,
+/// which is why the `?Sized` bound is on the target and not on the wrapper.
+impl<E: Engine + ?Sized> Engine for Box<E> {
+    fn base(&self) -> &EngineBase {
+        E::base(self)
+    }
+
+    fn base_mut(&mut self) -> &mut EngineBase {
+        E::base_mut(self)
+    }
+
+    fn provider(&self) -> Provider {
+        E::provider(self)
+    }
+
+    fn generate(
+        &mut self,
+        prompt: &str,
+        system: Option<&str>,
+        image_png: Option<&[u8]>,
+        json_mode: bool,
+        on_delta: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<String> {
+        E::generate(self, prompt, system, image_png, json_mode, on_delta)
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        E::as_any(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        E::as_any_mut(self)
+    }
+}
+
+impl<E: Engine + ?Sized> Engine for &mut E {
+    fn base(&self) -> &EngineBase {
+        (**self).base()
+    }
+
+    fn base_mut(&mut self) -> &mut EngineBase {
+        (**self).base_mut()
+    }
+
+    fn provider(&self) -> Provider {
+        (**self).provider()
+    }
+
+    fn generate(
+        &mut self,
+        prompt: &str,
+        system: Option<&str>,
+        image_png: Option<&[u8]>,
+        json_mode: bool,
+        on_delta: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<String> {
+        (**self).generate(prompt, system, image_png, json_mode, on_delta)
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        (**self).as_any()
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        (**self).as_any_mut()
+    }
+}
+
 /// Python's `_is_connection_refused`: the destination refused the connection
 /// outright (a local server that is not running). Retrying returns the same
 /// answer more slowly — the connection test to a stopped 9Router took 46s

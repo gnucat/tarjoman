@@ -45,6 +45,9 @@ iced = { version = "0.14", default-features = false, features = [
     "thread-pool",
     "x11",
     "wayland",
+    # The page image is an in-memory PNG (M3 slice 2): `image` turns on
+    # `iced_widget/image` plus the codec set that decodes it.
+    "image",
     # `Config::theme == System` follows the OS colour scheme; without this the
     # Linux leg never learns the scheme changed (D1, §4).
     "linux-theme-detection",

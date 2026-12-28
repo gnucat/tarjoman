@@ -15,6 +15,9 @@ path = "src/main.rs"
 [dependencies]
 iced = { workspace = true }
 kaman-core = { workspace = true }
+# `Book::structure()` hands back the job's stored analysis, which is a
+# `serde_json::Value` — the type `JobStore` already speaks.
+serde_json = { workspace = true }
 rfd = { workspace = true }
 
 [lints]
